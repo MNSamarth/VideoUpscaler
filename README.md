@@ -29,6 +29,7 @@ Choose a profile based on the source. The profiles default to the original tonal
 | `--enhance animation` | Low-resolution cartoons with ragged contours or noisy fills | Real-ESRGAN AnimeVideo v3 reconstructs linework at 4× before resizing to the requested height. |
 | `--enhance live-action` | Older or visibly compressed live action | Real-ESRGAN General v3 cleans compression. The result is blended with a conventional resize to retain some original texture. |
 | `--enhance hd-detail` | HD footage with real texture that needs better definition | Two luma frequency bands strengthen existing detail within the local source range. This mode uses no model and keeps native dimensions by default. |
+| `--enhance adaptive` | Live-action footage that cuts between different lighting conditions | A shot analysis pass measures subject exposure and warm highlights before choosing local lighting, definition, and flame contrast. |
 
 ```powershell
 .venv/Scripts/python.exe upscale_clip.py cartoon.mp4 cartoon_preview.mp4 --enhance animation --target-height 720 --start 1 --duration 5
@@ -81,6 +82,16 @@ Use `--finish original` for the original tonal balance. Pair `--finish cinematic
 
 ```powershell
 .venv/Scripts/python.exe upscale_clip.py test3.mp4 vivid_preview.mp4 --enhance hd-detail --finish vivid --start 6.3 --duration 6 --crf 13
+```
+
+## Adaptive shot finish
+
+`--enhance adaptive` uses the [RVM person matte](https://github.com/PeterL1n/RobustVideoMatting) to estimate subject exposure and distinguish warm highlights outside the subject. The analysis identifies cuts and uses median measurements to pick a fill and flame-detail strength per shot. It excludes isolated flashes from those measurements and preserves them during finishing. The matte limits fill and stronger sharpening to people. A mask based on hue and brightness controls the flame adjustment and rolls back part of the Vivid grade in strong flame regions.
+
+The mode uses the same RVM weights as portrait mode and defaults to native dimensions with the Vivid SDR finish. `--finish original` disables the Vivid curve while keeping the local adjustments. It preserves the source frame timing and streams the original audio packets into the result.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 adaptive_preview.mp4 --enhance adaptive --start 6.3 --duration 6 --crf 13
 ```
 
 ## Faithful focus correction and method checks

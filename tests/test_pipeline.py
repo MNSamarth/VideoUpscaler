@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 import torch
 
+from pipeline.adaptive import analyze_shots
 from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
 from pipeline.postprocess import (
@@ -35,6 +36,42 @@ def media_timeline(path):
 
 
 class RestorationTests(unittest.TestCase):
+    def test_adaptive_analysis_ignores_a_flash_between_different_shots(self):
+        class CenterMatte:
+            def reset(self):
+                pass
+
+            def matte(self, rgb):
+                alpha = np.zeros(rgb.shape[:2], np.float32)
+                alpha[:, 22:42] = 1
+                return alpha
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "flash.mp4")
+            with av.open(str(source), "w") as clip:
+                video = clip.add_stream("libx264", rate=30)
+                video.width, video.height, video.pix_fmt = 64, 48, "yuv420p"
+                video.options = {"crf": "0", "preset": "ultrafast"}
+                for index in range(15):
+                    color = (33, 42, 58) if index < 6 else (245, 150, 39)
+                    if index == 6:
+                        color = (250, 250, 250)
+                    rgb = np.full((48, 64, 3), color, dtype=np.uint8)
+                    rgb[:, 22:42] = (70, 75, 82) if index != 6 else color
+                    frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                    frame.pts = index
+                    for packet in video.encode(frame):
+                        clip.mux(packet)
+                for packet in video.encode():
+                    clip.mux(packet)
+
+            analysis = analyze_shots(source, Fraction(0), None, CenterMatte())
+        self.assertEqual(analysis.flashes, {6})
+        self.assertEqual([shot.first_frame for shot in analysis.shots], [0, 7])
+        self.assertGreater(analysis.shots[0].fill, 0)
+        self.assertEqual(analysis.shots[0].fire, 0)
+        self.assertGreater(analysis.shots[1].fire, 0.5)
+
     def test_definition_profiles_use_separate_models_and_skip_extra_processing(self):
         animation = parse_args(["input.mp4", "--enhance", "animation"])
         live_action = parse_args(["input.mp4", "--enhance", "live-action"])

@@ -112,7 +112,8 @@ def blur_background(
     return np.rint(encoded * 255).astype(np.uint8)
 
 
-def _adjust_luma(image: np.ndarray, correction: np.ndarray) -> np.ndarray:
+def adjust_luma(image: np.ndarray, correction: np.ndarray) -> np.ndarray:
+    """Apply a luma correction equally to all channels within their headroom."""
     red, green, blue = cv2.split(image)
     dark = cv2.min(cv2.min(red, green), blue)
     bright = cv2.max(cv2.max(red, green), blue)
@@ -132,7 +133,7 @@ def _subject_detail(image: np.ndarray, alpha: np.ndarray, strength: float) -> np
     local = np.clip(near - broad, -0.035, 0.035)
     delta = strength * (tempered + 0.4 * local) * alpha ** 2
     result = np.clip(luma + delta, cv2.erode(luma, _LOCAL_RANGE), cv2.dilate(luma, _LOCAL_RANGE))
-    return _adjust_luma(image, result - luma)
+    return adjust_luma(image, result - luma)
 
 
 def finish_flames(image: np.ndarray, flame: np.ndarray, strength: float) -> np.ndarray:
@@ -144,7 +145,7 @@ def finish_flames(image: np.ndarray, flame: np.ndarray, strength: float) -> np.n
     detail = np.clip(luma - coarse, -0.050, 0.050)
     rolloff = 1 - _smoothstep(0.68, 0.96, luma)
     lift = 0.045 * _smoothstep(0.12, 0.46, luma) * rolloff
-    return _adjust_luma(image, strength * flame * (lift + 0.85 * detail * rolloff))
+    return adjust_luma(image, strength * flame * (lift + 0.85 * detail * rolloff))
 
 
 def read_graphic_mask(
@@ -220,6 +221,11 @@ class PortraitFinisher:
         self.state = [None] * 4
         self.last_thumbnail: np.ndarray | None = None
         self.last_defocus: np.ndarray | None = None
+
+    def reset(self) -> None:
+        self.state = [None] * 4
+        self.last_thumbnail = None
+        self.last_defocus = None
 
     @torch.inference_mode()
     def matte(self, frame: np.ndarray) -> np.ndarray:

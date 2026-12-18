@@ -32,6 +32,18 @@ def _stream_start(stream: av.stream.Stream) -> Fraction:
     return (stream.start_time or 0) * stream.time_base
 
 
+def source_rgb(frame, converter: VideoReformatter, **dimensions) -> np.ndarray:
+    """Convert source frames consistently for analysis and rendering."""
+    matrix = YCbCr_MATRICES.get(frame.colorspace)
+    if matrix is None:
+        matrix = Colorspace.ITU601 if frame.height <= 576 else Colorspace.ITU709
+    return converter.reformat(
+        frame, format="rgb24", src_colorspace=matrix,
+        src_color_range="JPEG" if frame.color_range == 2 or frame.format.is_rgb else "MPEG",
+        dst_color_range="JPEG", **dimensions,
+    ).to_ndarray()
+
+
 def render_video(
     source_path: Path,
     output_path: Path,
@@ -168,14 +180,7 @@ def _render_packets(
                 if end is not None and timestamp >= end:
                     video_done = True
                     break
-                matrix = YCbCr_MATRICES.get(frame.colorspace)
-                if matrix is None:
-                    matrix = Colorspace.ITU601 if frame.height <= 576 else Colorspace.ITU709
-                rgb = input_converter.reformat(
-                    frame, format="rgb24", src_colorspace=matrix,
-                    src_color_range="JPEG" if frame.color_range == 2 or frame.format.is_rgb else "MPEG",
-                    dst_color_range="JPEG",
-                ).to_ndarray()
+                rgb = source_rgb(frame, input_converter)
                 if output_video is None:
                     sar = video.sample_aspect_ratio or Fraction(1)
                     rotation = frame.rotation % 360

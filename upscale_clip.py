@@ -11,6 +11,7 @@ from pathlib import Path
 import av
 
 from pipeline import FramePostprocessor, TiledRestorer
+from pipeline.adaptive import AdaptiveFinisher, analyze_shots
 from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import PortraitFinisher, read_graphic_mask
 from pipeline.realbasicvsr import VideoRestorer
@@ -40,8 +41,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Sharpen the human subject gently and add lens blur to the background")
     models.add_argument("--deconvolve", metavar="SIGMA", type=float,
                         help="Correct mild focus blur at the source resolution with an assumed blur width in pixels")
-    models.add_argument("--enhance", choices=("animation", "live-action", "hd-detail"),
-                        help="Clean animation lines, restore compressed live action, or refine recorded HD detail")
+    models.add_argument("--enhance", choices=("animation", "live-action", "hd-detail", "adaptive"),
+                        help="Clean animation lines, restore compressed video, refine HD detail, or analyze live-action shots")
     parser.add_argument("--denoise-strength", type=float,
                         help="Live-action model denoising, from 0 (weak) to 1 (strong), default 0.25")
     parser.add_argument("--window", type=int, default=8, help="Frames emitted per RealBasicVSR window (default: 8)")
@@ -51,12 +52,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--protect-box", type=int, nargs=4, action="append", default=[],
                         metavar=("X", "Y", "WIDTH", "HEIGHT"),
                         help="Protect a graphic in portrait mode, using a box in source pixels")
-    parser.add_argument("--finish", choices=("original", "cinematic", "vivid"), default="original",
+    parser.add_argument("--finish", choices=("original", "cinematic", "vivid"),
                         help="Use the source tonal balance, a cinematic finish, or richer SDR color and contrast")
     parser.add_argument("--tile", type=int, help="Inference tile size in source pixels (default: 384, automatic in remaster mode)")
     parser.add_argument("--tile-pad", type=int, help="Inference context per tile edge (default: 24, or 32 in remaster mode)")
     parser.add_argument("--target-height", type=int,
-                        help="Output height, 0 for native scale (default: 1080, or 0 with portrait or HD detail)")
+                        help="Output height, 0 for native scale (default: 1080, or 0 with portrait, HD detail, or adaptive)")
     parser.add_argument("--ai-strength", type=float,
                         help="Model contribution, 0 to 1 (default: 0.55, 0.75 for live action, 1 for animation or remaster)")
     parser.add_argument("--temporal", type=float, help="Still-area cleanup, 0 to 1, for the single-frame and source-only modes (default: 0.6)")
@@ -72,6 +73,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fp32", action="store_true", help="Force full precision for model inference")
     parser.add_argument("--overwrite", action="store_true", help="Replace an existing output after successful rendering")
     args = parser.parse_args(argv)
+    if args.finish is None:
+        args.finish = "vivid" if args.enhance == "adaptive" else "original"
     if args.denoise_strength is not None and args.enhance != "live-action":
         parser.error("--denoise-strength requires --enhance live-action")
     if args.enhance == "live-action":
@@ -107,7 +110,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if not 0 <= args.bokeh <= 64:
         parser.error("--bokeh must be in [0, 64] source pixels")
     if args.target_height is None:
-        args.target_height = 0 if args.portrait or args.enhance == "hd-detail" else 1080
+        args.target_height = 0 if args.portrait or args.enhance in ("hd-detail", "adaptive") else 1080
     if args.portrait and args.detail is None:
         args.detail = 0.45
     neutral_finish = (
@@ -151,12 +154,18 @@ def main(argv: list[str] | None = None) -> int:
         restorer = None
         video_restorer = None
         portrait = None
+        adaptive = None
         if args.portrait:
             graphics = read_graphic_mask(source, args.start, args.duration, args.protect_box)
             portrait = PortraitFinisher(PORTRAIT_WEIGHTS, args.device, args.bokeh, args.detail,
                                         args.finish == "cinematic", graphics, args.flame_detail)
         elif args.remaster and args.ai_strength > 0:
             video_restorer = VideoRestorer(REMASTER_WEIGHTS, args.device, args.fp32, args.tile, args.tile_pad)
+        elif args.enhance == "adaptive":
+            matting = PortraitFinisher(PORTRAIT_WEIGHTS, args.device, 0, 0, False)
+            print("Analyzing cuts, people, lighting, and warm highlights", flush=True)
+            analysis = analyze_shots(source, args.start, args.duration, matting)
+            adaptive = AdaptiveFinisher(matting, analysis, args.finish == "vivid")
         elif not args.no_model and args.deconvolve is None and args.enhance != "hd-detail" and args.ai_strength > 0:
             restorer = TiledRestorer(
                 model_path=args.model, device=args.device, fp16=not args.fp32,
@@ -176,6 +185,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Model: {args.model.name}, {restorer.device}, {precision}{denoise}", flush=True)
         elif args.deconvolve is not None:
             print(f"Mode: source-resolution focus correction, sigma={args.deconvolve:g}", flush=True)
+        elif adaptive:
+            print(f"Mode: adaptive finish, {len(analysis.shots)} shots, "
+                  f"{len(analysis.flashes)} preserved flashes, {matting.device} matte", flush=True)
+            for shot in analysis.shots[:12]:
+                print(f"  {float(shot.time):.3f}s  subject fill={shot.fill:.3f}  flame detail={shot.fire:.2f}", flush=True)
+            if len(analysis.shots) > 12:
+                print(f"  … {len(analysis.shots) - 12} more shots", flush=True)
         elif args.enhance == "hd-detail":
             print(f"Mode: HD detail, strength={args.detail:g}", flush=True)
         else:
@@ -190,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed, shadow_lift=args.shadow_lift, detail=0 if portrait else args.detail,
                 cinematic=args.finish == "cinematic" and not portrait,
                 multiscale_detail=args.enhance == "hd-detail",
-                vivid=args.finish == "vivid",
+                vivid=args.finish == "vivid" and adaptive is None,
             )
             print(f"Rendering {width}x{height}: {destination.name}", flush=True)
             return postprocess
@@ -208,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
             def process(frame):
                 if portrait:
                     frame = portrait.process(frame)
+                elif adaptive:
+                    frame = adaptive.process(frame)
                 elif args.deconvolve is not None:
                     frame = deconvolve_luminance(frame, args.deconvolve)
                 prediction = restorer.restore_frame(frame) if restorer else None
