@@ -50,7 +50,7 @@ def render_video(
     make_processor: Callable[[int, int], Callable[[np.ndarray], np.ndarray]] | None,
     *,
     scale: int,
-    target_height: int,
+    target_height: int | Callable[[int], int],
     start: Fraction,
     duration: Fraction | None,
     temporal: float,
@@ -191,7 +191,8 @@ def _render_packets(
                     height, width = rgb.shape[:2]
                     if rotation in (90, 270):
                         width, height = height, width
-                    out_w, out_h = compute_target_dimensions(width, height, scale, target_height, sar)
+                    requested_height = target_height(height) if callable(target_height) else target_height
+                    out_w, out_h = compute_target_dimensions(width, height, scale, requested_height, sar)
                     if make_windows is not None:
                         windows = make_windows(out_w, out_h)
                     else:

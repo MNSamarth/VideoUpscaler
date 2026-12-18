@@ -39,6 +39,8 @@ Choose a profile based on the source. The profiles default to the original tonal
 
 For live action, `--denoise-strength 0.25` interpolates the official weak and strong denoise checkpoints, as in [upstream Real-ESRGAN inference](https://github.com/xinntao/Real-ESRGAN/blob/master/inference_realesrgan.py). Use 0 for the weak checkpoint or 1 for the strong checkpoint. `--ai-strength` separately controls how much of the rendered model output to blend in. For HD detail, use `--detail` to control the luma boost. Its default is 0.9.
 
+Animation defaults to an output height of twice the source height within the 1080–2160 range. Sources taller than 2160 keep their height. `--target-height` overrides that choice, and `--target-height 0` exports at the model's full 4× scale. Output dimensions preserve the source display aspect ratio. On CUDA, exact integer downscales use area reduction before transferring the model output to the CPU.
+
 Download the required checkpoints to `models` using these filenames. Both general checkpoints are needed for denoise strengths between 0 and 1.
 
 | Checkpoint | SHA-256 |

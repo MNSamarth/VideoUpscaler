@@ -23,7 +23,7 @@ from pipeline.postprocess import (
 from pipeline.realbasicvsr import _BasicVSR
 from pipeline.temporal_windows import TemporalWindows
 from pipeline.timed_video import render_video
-from upscale_clip import ANIMATION_WEIGHTS, DEFAULT_MODEL, LIVE_ACTION_WEIGHTS, parse_args
+from upscale_clip import ANIMATION_WEIGHTS, DEFAULT_MODEL, LIVE_ACTION_WEIGHTS, animation_target_height, parse_args
 
 
 def media_timeline(path):
@@ -36,6 +36,24 @@ def media_timeline(path):
 
 
 class RestorationTests(unittest.TestCase):
+    def test_animation_default_height_increases_hd_sources_and_keeps_larger_masters(self):
+        default = parse_args(["input.mp4", "--enhance", "animation"])
+        explicit = parse_args(["input.mp4", "--enhance", "animation", "--target-height", "0"])
+        self.assertIsNone(default.target_height)
+        self.assertEqual(explicit.target_height, 0)
+        self.assertEqual([animation_target_height(height) for height in (240, 720, 1078, 1440, 2304)],
+                         [1080, 1440, 2156, 2160, 2304])
+        self.assertEqual(compute_target_dimensions(1434, 1078, 4, animation_target_height(1078)), (2868, 2156))
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is needed to check GPU area reduction")
+    def test_integer_gpu_area_reduction_matches_cpu_area_resize(self):
+        prediction = torch.rand((1, 3, 64, 96), generator=torch.Generator().manual_seed(31))
+        source = np.zeros((16, 24, 3), np.uint8)
+        postprocess = FramePostprocessor(4, 48, 32, grain_strength=0)
+        cpu = postprocess.render(source, prediction)
+        gpu = postprocess.render(source, prediction.cuda())
+        np.testing.assert_allclose(gpu, cpu, atol=1)
+
     def test_adaptive_analysis_ignores_a_flash_between_different_shots(self):
         class CenterMatte:
             def reset(self):

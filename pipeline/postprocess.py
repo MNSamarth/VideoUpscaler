@@ -184,6 +184,18 @@ class FramePostprocessor:
         ) else upscale_method
         return cv2.resize(rgb, (self.out_width, self.out_height), interpolation=method)
 
+    def _resize_prediction(self, prediction: torch.Tensor) -> np.ndarray:
+        height, width = prediction.shape[-2:]
+        ratio_y, remainder_y = divmod(height, self.out_height)
+        ratio_x, remainder_x = divmod(width, self.out_width)
+        if (prediction.is_cuda and not (remainder_x or remainder_y)
+                and min(ratio_x, ratio_y) >= 1 and max(ratio_x, ratio_y) > 1):
+            # Exact integer area reduction matches the output-space area filter.
+            # Do it before transferring the oversized prediction to the CPU.
+            prediction = torch.nn.functional.avg_pool2d(prediction, (ratio_y, ratio_x))
+        rgb = prediction[0].permute(1, 2, 0).contiguous().cpu().float().numpy()
+        return self._resize(rgb, cv2.INTER_CUBIC)
+
     @torch.inference_mode()
     def render(
         self, src_rgb_u8: np.ndarray, ai_tensor: torch.Tensor | None = None
@@ -195,8 +207,7 @@ class FramePostprocessor:
         if ai_tensor is None or self.ai_strength == 0:
             image = source
         else:
-            prediction = ai_tensor[0].permute(1, 2, 0).contiguous().cpu().float().numpy()
-            image = self._resize(prediction, cv2.INTER_CUBIC)
+            image = self._resize_prediction(ai_tensor)
             np.clip(image, 0, 1, out=image)
             if self.cinematic:
                 image = merge_cinematic_detail(source, image, self.ai_strength)

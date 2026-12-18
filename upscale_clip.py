@@ -29,6 +29,10 @@ X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"
                 "slow", "slower", "veryslow", "placebo")
 
 
+def animation_target_height(source_height: int) -> int:
+    return max(source_height, 1080, min(source_height * 2, 2160))
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Source video")
@@ -57,7 +61,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tile", type=int, help="Inference tile size in source pixels (default: 384, automatic in remaster mode)")
     parser.add_argument("--tile-pad", type=int, help="Inference context per tile edge (default: 24, or 32 in remaster mode)")
     parser.add_argument("--target-height", type=int,
-                        help="Output height, 0 for native scale (default: 1080, or 0 with portrait, HD detail, or adaptive)")
+                        help="Output height (default: 1080), 0 for full model scale. Animation defaults to 2× height "
+                             "between 1080 and 2160, keeping taller sources. Portrait, HD detail, and adaptive keep native size.")
     parser.add_argument("--ai-strength", type=float,
                         help="Model contribution, 0 to 1 (default: 0.55, 0.75 for live action, 1 for animation or remaster)")
     parser.add_argument("--temporal", type=float, help="Still-area cleanup, 0 to 1, for the single-frame and source-only modes (default: 0.6)")
@@ -109,7 +114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.bokeh = 28
     if not 0 <= args.bokeh <= 64:
         parser.error("--bokeh must be in [0, 64] source pixels")
-    if args.target_height is None:
+    if args.target_height is None and args.enhance != "animation":
         args.target_height = 0 if args.portrait or args.enhance in ("hd-detail", "adaptive") else 1080
     if args.portrait and args.detail is None:
         args.detail = 0.45
@@ -130,7 +135,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         if not minimum <= getattr(args, name) <= maximum:
             parser.error(f"--{name.replace('_', '-')} must be in [{minimum}, {maximum}]")
-    if min(args.tile, args.tile_pad, args.target_height, args.start) < 0:
+    if min(args.tile, args.tile_pad, args.target_height or 0, args.start) < 0:
         parser.error("--tile, --tile-pad, --target-height and --start must be nonnegative")
     if args.duration is not None and args.duration <= 0:
         parser.error("--duration must be positive")
@@ -248,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
 
         frames = render_video(
             source, destination, make_processor, scale=scale,
-            target_height=args.target_height, start=args.start, duration=args.duration,
+            target_height=animation_target_height if args.target_height is None else args.target_height,
+            start=args.start, duration=args.duration,
             temporal=args.temporal, crf=args.crf, preset=args.preset, overwrite=args.overwrite,
             make_windows=make_windows if video_restorer else None,
         )
