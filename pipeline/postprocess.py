@@ -16,6 +16,11 @@ _DISPLAY_CURVE = np.interp(
     [0, 0.025, 0.07, 0.15, 0.28, 0.46, 0.68, 0.86, 1],
     [0, 0.019, 0.061, 0.155, 0.323, 0.516, 0.726, 0.880, 1],
 ).astype(np.float32)
+_VIVID_CURVE = np.interp(
+    np.linspace(0, 1, 4096),
+    [0, 0.045, 0.15, 0.30, 0.50, 0.70, 0.86, 0.96, 1],
+    [0, 0.037, 0.132, 0.295, 0.562, 0.782, 0.914, 0.975, 1],
+).astype(np.float32)
 
 
 def merge_cinematic_detail(
@@ -56,6 +61,29 @@ def cinematic_finish(image: np.ndarray, clarity_mask: np.ndarray | None = None) 
     brightest = cv2.max(cv2.max(red, green), blue)
     gain = np.minimum(graded / np.maximum(luma, 1e-6), 1 / np.maximum(brightest, 1e-6))
     return np.clip(image * gain[:, :, None], 0, 1)
+
+
+def vivid_finish(image: np.ndarray) -> np.ndarray:
+    """Increase SDR contrast and muted midtone chroma with highlight roll-off."""
+    luma = cv2.transform(image, _REC709_LUMA)
+    graded = _VIVID_CURVE[np.rint(luma * 4095).astype(np.int32)]
+    red, green, blue = cv2.split(image)
+    darkest = cv2.min(cv2.min(red, green), blue)
+    brightest = cv2.max(cv2.max(red, green), blue)
+    chroma_span = brightest - darkest
+
+    # Leave near-neutral pixels alone and taper the boost in shadows,
+    # highlights, and colors that are already strong.
+    midtones = np.clip((luma - 0.06) / 0.20, 0, 1) * np.clip((0.94 - luma) / 0.22, 0, 1)
+    color_weight = np.clip((chroma_span - 0.015) / 0.060, 0, 1) * np.clip((0.75 - chroma_span) / 0.56, 0, 1)
+    gain = 1 + 0.32 * midtones * color_weight
+
+    # Scale the color difference equally in each channel, with a shared
+    # limit so saturated highlights keep their hue at the SDR gamut edge.
+    gain = np.minimum(gain, graded / np.maximum(luma - darkest, 1e-6))
+    gain = np.minimum(gain, (1 - graded) / np.maximum(brightest - luma, 1e-6))
+    chroma = image - luma[:, :, None]
+    return np.clip(graded[:, :, None] + gain[:, :, None] * chroma, 0, 1)
 
 
 def multiscale_luma_correction(luma: np.ndarray, strength: float) -> np.ndarray:
@@ -127,6 +155,7 @@ class FramePostprocessor:
         detail: float = 0.0,
         cinematic: bool = False,
         multiscale_detail: bool = False,
+        vivid: bool = False,
     ) -> None:
         if not 0 <= ai_strength <= 1:
             raise ValueError("ai_strength must be in [0, 1]")
@@ -143,6 +172,7 @@ class FramePostprocessor:
         self.detail = detail
         self.cinematic = cinematic
         self.multiscale_detail = multiscale_detail
+        self.vivid = vivid
         self.rng = np.random.default_rng(seed)
 
     def _resize(self, rgb: np.ndarray, upscale_method: int) -> np.ndarray:
@@ -196,6 +226,9 @@ class FramePostprocessor:
             brightest = cv2.max(cv2.max(red, green), blue)
             adjustment = np.clip(adjustment, -darkest, 1 - brightest)
             image = image + adjustment[:, :, None]
+
+        if self.vivid:
+            image = vivid_finish(image)
 
         return (image * 255 + 0.5).astype(np.uint8)
 

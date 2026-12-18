@@ -17,7 +17,7 @@ from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
 from pipeline.postprocess import (
     FramePostprocessor, compute_target_dimensions, merge_cinematic_detail,
-    multiscale_luma_correction, temporal_cleanup,
+    multiscale_luma_correction, temporal_cleanup, vivid_finish,
 )
 from pipeline.realbasicvsr import _BasicVSR
 from pipeline.temporal_windows import TemporalWindows
@@ -173,6 +173,26 @@ class RestorationTests(unittest.TestCase):
         np.testing.assert_array_equal(result[:, -1], 255)
         np.testing.assert_array_equal(result[:, :, 0], result[:, :, 1])
         self.assertGreater(result[16, 128, 0], gradient[16, 128, 0])
+
+    def test_vivid_finish_boosts_contrast_and_keeps_highlight_steps_neutral(self):
+        levels = np.array([0, 0.15, 0.55, 0.9, 0.95, 1], dtype=np.float32)
+        gray = np.repeat(levels[None, :, None], 3, axis=2)
+        result = vivid_finish(gray)
+        np.testing.assert_array_equal(result[:, :, 0], result[:, :, 1])
+        np.testing.assert_array_equal(result[:, :, 1], result[:, :, 2])
+        self.assertEqual(result[0, 0, 0], 0)
+        self.assertEqual(result[0, -1, 0], 1)
+        self.assertTrue(np.all(np.diff(result[0, :, 0]) > 0))
+        self.assertGreater(result[0, 2, 0] - result[0, 1, 0], levels[2] - levels[1])
+
+    def test_vivid_finish_expands_muted_color_without_shifting_hue(self):
+        colors = np.array([[[0.52, 0.39, 0.31], [1, 0.89, 0.56]]], dtype=np.float32)
+        result = vivid_finish(colors)
+        self.assertGreater(np.ptp(result[0, 0]), np.ptp(colors[0, 0]))
+        self.assertTrue(np.all((result >= 0) & (result <= 1)))
+        expected_hue = (colors[:, :, 0] - colors[:, :, 1]) / np.ptp(colors, axis=2)
+        graded_hue = (result[:, :, 0] - result[:, :, 1]) / np.ptp(result, axis=2)
+        np.testing.assert_allclose(graded_hue, expected_hue, atol=1e-6)
 
     def test_cinematic_merge_rejects_edges_with_no_source_detail(self):
         source = np.full((32, 32, 3), 0.5, dtype=np.float32)

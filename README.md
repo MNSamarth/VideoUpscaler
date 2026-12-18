@@ -18,6 +18,8 @@ From this directory, with the project's existing virtual environment and local m
 
 For a new environment, install CUDA PyTorch as described in [requirements.txt](requirements.txt), then install the remaining dependencies with `python -m pip install -r requirements.txt`. The default weights are `models/4xNomosUni_span_multijpg.safetensors`. Use `--no-model` if you want to run without weights or a GPU.
 
+Use at least five seconds for a visual comparison. Use the same excerpt and resolution on both sides when judging a finish.
+
 ## Clearer definition by source type
 
 Choose a profile based on the source. The profiles default to the original tonal balance and frame cadence. They leave still-area averaging and grain off so you can evaluate detail directly.
@@ -29,9 +31,9 @@ Choose a profile based on the source. The profiles default to the original tonal
 | `--enhance hd-detail` | HD footage with real texture that needs better definition | Two luma frequency bands strengthen existing detail within the local source range. This mode uses no model and keeps native dimensions by default. |
 
 ```powershell
-.venv/Scripts/python.exe upscale_clip.py cartoon.mp4 cartoon_preview.mp4 --enhance animation --target-height 720 --start 1 --duration 3
-.venv/Scripts/python.exe upscale_clip.py bench_5s.mp4 skating_preview.mp4 --enhance live-action --start 1.2 --duration 2
-.venv/Scripts/python.exe upscale_clip.py test3.mp4 hd_detail_preview.mp4 --enhance hd-detail --start 6.3 --duration 2.7
+.venv/Scripts/python.exe upscale_clip.py cartoon.mp4 cartoon_preview.mp4 --enhance animation --target-height 720 --start 1 --duration 5
+.venv/Scripts/python.exe upscale_clip.py bench_5s.mp4 skating_preview.mp4 --enhance live-action --duration 5
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 hd_detail_preview.mp4 --enhance hd-detail --start 6.3 --duration 6
 ```
 
 For live action, `--denoise-strength 0.25` interpolates the official weak and strong denoise checkpoints, as in [upstream Real-ESRGAN inference](https://github.com/xinntao/Real-ESRGAN/blob/master/inference_realesrgan.py). Use 0 for the weak checkpoint or 1 for the strong checkpoint. `--ai-strength` separately controls how much of the rendered model output to blend in. For HD detail, use `--detail` to control the luma boost. Its default is 0.9.
@@ -51,7 +53,7 @@ In a matched-size comparison, the animation profile cleaned up lettering on BigM
 Use `--remaster` for footage with visible compression, soft moving edges, or unstable detail. RealBasicVSR estimates motion between nearby frames, aligns their features, and reconstructs an enlarged frame. This mode uses OpenMMLab's checkpoint trained without an adversarial loss. It keeps shadow lift, sharpening, and grain at zero by default. Use the preview to check faces and fast motion before starting a long render.
 
 ```powershell
-.venv/Scripts/python.exe upscale_clip.py test.mov remaster_preview.mp4 --remaster --start 11.5 --duration 2 --crf 15
+.venv/Scripts/python.exe upscale_clip.py test.mov remaster_preview.mp4 --remaster --start 11.5 --duration 5 --crf 15
 ```
 
 The model looks for [OpenMMLab's non-adversarial checkpoint](https://download.openmmlab.com/mmediting/restorers/real_basicvsr/realbasicvsr_wogan_c64b20_2x30x8_lr1e-4_300k_reds_20211027-0e2ff207.pth) at `models/RealBasicVSR-nogan.pth`. Its SHA-256 is `0E2FF2070A160BF19B26C194F82A0EE2CA8C6C4395A2BF927C768DE048F156C1`. The inference code uses PyTorch and the [OpenMMLab Apache 2.0 license](pipeline/LICENSE.openmmlab).
@@ -68,17 +70,25 @@ The review clips use the original display aspect ratio and frame timing. Motion 
 `--finish cinematic` applies a fixed SDR tone curve and local contrast through the midtones. The curve keeps deep shadows and rolls off clarity near peak white. With a restoration model, the finish only strengthens texture where the model and source edges agree. It also limits broad luminance and chroma changes from the model to protect features such as skin tone and specular highlights. The same tone curve applies throughout the shot.
 
 ```powershell
-.venv/Scripts/python.exe upscale_clip.py test2.mp4 cinematic_preview.mp4 --remaster --finish cinematic --start 15.6 --duration 1.5 --target-height 1440 --crf 13 --preset slow
+.venv/Scripts/python.exe upscale_clip.py test2.mp4 cinematic_preview.mp4 --remaster --finish cinematic --start 15.6 --duration 5 --target-height 1440 --crf 13 --preset slow
 ```
 
-Omit `--finish cinematic` to use the original tonal balance. Pair it with `--no-model` for a fast grade audition. On a wide 1914 × 784 source the 1440p-height export is 3516 × 1440. For large sources, overlapping spatial tiles are feathered together before the final resize.
+Use `--finish original` for the original tonal balance. Pair `--finish cinematic` with `--no-model` for a fast grade audition. On a wide 1914 × 784 source the 1440p-height export is 3516 × 1440. For large sources, overlapping spatial tiles are feathered together before the final resize.
+
+## Vivid color and contrast
+
+`--finish vivid` deepens lower midtones, lifts brighter midtones, and gives muted colors more saturation. The curve rolls off near white and limits the color increase near the SDR gamut edge. The finish applies the same curve across frames and exports SDR video. Combine it with `--enhance hd-detail` for more definition and color at native resolution.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 vivid_preview.mp4 --enhance hd-detail --finish vivid --start 6.3 --duration 6 --crf 13
+```
 
 ## Faithful focus correction and method checks
 
 For footage at roughly HD width with mild focus softness, start with native-resolution focus correction. It reverses part of an assumed camera blur, limits overshoot to the local source range, and preserves source chroma. The input and focus width determine the amount of sharpening.
 
 ```powershell
-.venv/Scripts/python.exe upscale_clip.py test2.mp4 focus_preview.mp4 --deconvolve 1.15 --start 15.6 --duration 1.5 --target-height 1440 --crf 13
+.venv/Scripts/python.exe upscale_clip.py test2.mp4 focus_preview.mp4 --deconvolve 1.15 --start 15.6 --duration 5 --target-height 1440 --crf 13
 .venv/Scripts/python.exe benchmark_restoration.py test2.mp4 --start 15.9 --crop 790 162 384 320 --frames 10 --include-temporal
 ```
 
@@ -95,7 +105,7 @@ On the GTX 1660 Ti, the same three 480p RealBasicVSR outputs peaked at 2,724 MiB
 Portrait mode uses a recurrent human matte to keep the subject in focus. It applies bounded sharpening to the subject and measures the source's local edge spread to limit added circular-aperture blur to background areas with evidence of existing softness. Sharp background edges and bright flame regions are protected. It preserves the source size by default and supports previewing individual shots.
 
 ```powershell
-.venv/Scripts/python.exe upscale_clip.py test3.mp4 portrait_preview.mp4 --portrait --finish cinematic --bokeh 30 --detail 0.52 --start 6.2 --duration 2.7 --crf 14 --protect-box 46 354 232 69 --protect-box 1728 14 184 72
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 portrait_preview.mp4 --portrait --finish cinematic --bokeh 30 --detail 0.52 --start 6.2 --duration 5 --crf 14 --protect-box 46 354 232 69 --protect-box 1728 14 184 72
 ```
 
 `--bokeh` controls the blur radius in source pixels. `--detail` controls the amount of subject sharpening. Repeat `--protect-box X Y WIDTH HEIGHT` to protect persistent light graphics such as logos. The optional cinematic finish applies modest midtone contrast and limits its clarity adjustment to the subject. Use `--finish original` for the original tonal balance.

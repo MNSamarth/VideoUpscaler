@@ -51,8 +51,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--protect-box", type=int, nargs=4, action="append", default=[],
                         metavar=("X", "Y", "WIDTH", "HEIGHT"),
                         help="Protect a graphic in portrait mode, using a box in source pixels")
-    parser.add_argument("--finish", choices=("original", "cinematic"), default="original",
-                        help="Use the source tonal balance or a modern SDR grade with texture protection")
+    parser.add_argument("--finish", choices=("original", "cinematic", "vivid"), default="original",
+                        help="Use the source tonal balance, a cinematic finish, or richer SDR color and contrast")
     parser.add_argument("--tile", type=int, help="Inference tile size in source pixels (default: 384, automatic in remaster mode)")
     parser.add_argument("--tile-pad", type=int, help="Inference context per tile edge (default: 24, or 32 in remaster mode)")
     parser.add_argument("--target-height", type=int,
@@ -111,7 +111,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.portrait and args.detail is None:
         args.detail = 0.45
     neutral_finish = (
-        args.finish == "cinematic" or args.deconvolve is not None or args.portrait or args.enhance is not None
+        args.finish != "original" or args.deconvolve is not None or args.portrait or args.enhance is not None
     )
     for name, standard, remaster in (
         ("tile", 384, 0), ("tile_pad", 24, 32), ("ai_strength", 0.55, 1.0),
@@ -190,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                 seed=args.seed, shadow_lift=args.shadow_lift, detail=0 if portrait else args.detail,
                 cinematic=args.finish == "cinematic" and not portrait,
                 multiscale_detail=args.enhance == "hd-detail",
+                vivid=args.finish == "vivid",
             )
             print(f"Rendering {width}x{height}: {destination.name}", flush=True)
             return postprocess
