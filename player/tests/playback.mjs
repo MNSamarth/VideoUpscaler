@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -113,6 +114,21 @@ try {
   assert.ok(await page.locator('#output').isVisible(), await page.locator('#status').textContent());
   assert.ok(Number(await page.locator('#processed').textContent()) > 2, '4K denoise must process moving video');
   assert.ok(await hasPicture(page.locator('#output')), '4K denoise must keep presenting a picture');
+  if (existsSync(resolve('../models/ArtCNN_C4F16_DS.glsl'))) {
+    await upscale.uncheck();
+    await page.locator('#mode').selectOption('artcnn');
+    await page.locator('#denoise').uncheck();
+    await upscale.check();
+    await waitForFilter(page);
+    const clean = await page.locator('#stage').screenshot();
+    await page.getByRole('switch', { name: 'Edge clarity' }).check();
+    await page.getByRole('switch', { name: 'Vivid SDR color' }).check();
+    await page.waitForFunction(() => Number(document.querySelector('#processed').textContent) > 1);
+    const finished = await page.locator('#stage').screenshot();
+    assert.ok(!clean.equals(finished), 'Finishing controls must change the rendered picture');
+    assert.ok(await hasPicture(page.locator('#output')), 'ArtCNN with finishing must show a picture');
+    console.log('Passed ArtCNN and the edge clarity and SDR color controls.');
+  }
   assert.deepEqual(errors, []);
   await page.close();
 

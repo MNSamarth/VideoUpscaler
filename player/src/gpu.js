@@ -4,7 +4,11 @@ const presentShader = /* wgsl */ `
 @group(0) @binding(0) var frame: texture_2d<f32>;
 @group(0) @binding(1) var frameSampler: sampler;
 @group(0) @binding(2) var originalFrame: texture_2d<f32>;
-@group(0) @binding(3) var<uniform> compare: vec4f;
+struct Controls {
+  compare: vec4f,
+  finish: vec4f,
+}
+@group(0) @binding(3) var<uniform> controls: Controls;
 
 struct VertexOutput {
   @builtin(position) position: vec4f,
@@ -25,7 +29,7 @@ fn luma(color: vec3f) -> f32 {
   return dot(color, vec3f(0.2126, 0.7152, 0.0722));
 }
 
-fn ink(rgb: vec3f, uv: vec2f) -> vec3f {
+fn edges(rgb: vec3f, uv: vec2f) -> vec3f {
   let texel = 1.0 / vec2f(textureDimensions(frame));
   let dx = vec2f(texel.x, 0.0);
   let dy = vec2f(0.0, texel.y);
@@ -41,22 +45,52 @@ fn ink(rgb: vec3f, uv: vec2f) -> vec3f {
   let darken = min(0.035, max(0.0, average - center) * 0.27) * edge;
   let thin = min(0.055, max(0.0, high - center) * 0.22) * edge
     * smoothstep(0.015, 0.085, center - low) * (1.0 - smoothstep(0.25, 0.65, center));
-  return clamp(rgb + vec3f(compare.w * thin - compare.z * darken), vec3f(0.0), vec3f(1.0));
+  let band = center - average;
+  let detail = sign(band) * clamp((abs(band) - 0.005) * 1.5, 0.0, 0.04);
+  let gate = smoothstep(0.018, 0.065, max(high, center) - min(low, center));
+  let clarity = clamp(detail * gate, min(low - center, 0.0), max(high - center, 0.0));
+  return clamp(rgb + vec3f(controls.finish.x * clarity + controls.compare.w * thin - controls.compare.z * darken),
+    vec3f(0.0), vec3f(1.0));
+}
+
+fn vivid(rgb: vec3f) -> vec3f {
+  let center = luma(rgb);
+  let black = min(rgb.r, min(rgb.g, rgb.b));
+  let white = max(rgb.r, max(rgb.g, rgb.b));
+  let points = array(vec2f(0, 0), vec2f(0.045, 0.037), vec2f(0.15, 0.132), vec2f(0.3, 0.295),
+    vec2f(0.5, 0.562), vec2f(0.7, 0.782), vec2f(0.86, 0.914), vec2f(0.96, 0.975), vec2f(1, 1));
+  var graded = 1.0;
+  for (var i = 1; i < 9; i++) {
+    let low = points[i - 1];
+    let high = points[i];
+    if (center <= high.x) {
+      graded = mix(low.y, high.y, (center - low.x) / (high.x - low.x));
+      break;
+    }
+  }
+  let span = white - black;
+  let midtones = clamp((center - 0.06) / 0.20, 0.0, 1.0) * clamp((0.94 - center) / 0.22, 0.0, 1.0);
+  let color = clamp((span - 0.015) / 0.06, 0.0, 1.0) * clamp((0.75 - span) / 0.56, 0.0, 1.0);
+  let gain = min(1.0 + 0.32 * midtones * color,
+    min(graded / max(center - black, 1e-6), (1.0 - graded) / max(white - center, 1e-6)));
+  return clamp(graded + gain * (rgb - center), vec3f(0.0), vec3f(1.0));
 }
 
 @fragment fn fragment(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let compare = controls.compare;
   if (uv.x < compare.x) {
     return vec4f(textureSampleLevel(originalFrame, frameSampler, uv, 0.0).rgb, 1.0);
   }
   var filtered = textureSampleLevel(frame, frameSampler, uv, 0.0).rgb;
-  if (compare.z + compare.w > 0.0) { filtered = ink(filtered, uv); }
+  if (compare.z + compare.w + controls.finish.x > 0.0) { filtered = edges(filtered, uv); }
+  if (controls.finish.y > 0.0) { filtered = vivid(clamp(filtered, vec3f(0), vec3f(1))); }
   if (compare.y >= 1.0) { return vec4f(filtered, 1.0); }
   let original = textureSampleLevel(originalFrame, frameSampler, uv, 0.0).rgb;
   return vec4f(mix(original, filtered, compare.y), 1.0);
 }
 `;
 
-function makeStages(device, inputTexture, output, mode, denoise) {
+function makeStages(device, inputTexture, output, mode, denoise, ArtCnn) {
   const stages = [];
   let texture = inputTexture;
   const add = (Stage, options = {}) => {
@@ -71,7 +105,11 @@ function makeStages(device, inputTexture, output, mode, denoise) {
     }
   };
 
-  add(ClampHighlights);
+  if (ArtCnn) {
+    add(ArtCnn);
+  } else {
+    add(ClampHighlights);
+  }
   if (mode === 'quality') {
     add(CNNUL);
     if (output.height > texture.height * 1.2) add(CNNx2UL);
@@ -84,7 +122,7 @@ function makeStages(device, inputTexture, output, mode, denoise) {
     add(CNNUL);
     add(CNNM);
     if (output.height > texture.height * 1.2) add(CNNx2M);
-  } else {
+  } else if (!ArtCnn) {
     add(CNNM);
     if (output.height > texture.height * 1.2) add(CNNx2M);
   }
@@ -137,18 +175,20 @@ function frameReader({ width, height }) {
 }
 
 export async function createGpuRenderer(canvas, video, { mode, maxHeight, denoise, onError }) {
+  const ArtCnn = mode === 'artcnn' ? await (await import('./artcnn.js')).loadArtCnn() : undefined;
   const gpu = navigator.gpu;
   if (!gpu) throw new Error('WebGPU is unavailable in this browser.');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('The browser could not find a WebGPU adapter.');
-  const device = await adapter.requestDevice();
+  const requiredFeatures = ArtCnn && adapter.features.has('shader-f16') ? ['shader-f16'] : [];
+  const device = await adapter.requestDevice({ requiredFeatures });
   device.addEventListener('uncapturederror', ({ error }) => onError(error));
   const inputSize = { width: video.videoWidth, height: video.videoHeight };
   const scale = mode === 'quality' ? 4 : 2;
   const height = Math.max(inputSize.height, Math.min(maxHeight, inputSize.height * scale));
   const output = { width: Math.round(height * inputSize.width / inputSize.height), height };
   const limit = device.limits.maxTextureDimension2D;
-  const firstScale = output.height > inputSize.height * 1.2 ? 2 : 1;
+  const firstScale = ArtCnn || output.height > inputSize.height * 1.2 ? 2 : 1;
   const widthCeiling = Math.max(output.width + 1, inputSize.width * firstScale);
   const heightCeiling = Math.max(output.height + 1, inputSize.height * firstScale);
 
@@ -164,7 +204,7 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         format: 'rgba8unorm',
         usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
-      const { stages, texture } = makeStages(device, input, output, mode, denoise);
+      const { stages, texture } = makeStages(device, input, output, mode, denoise, ArtCnn);
       const presentModule = device.createShaderModule({ code: presentShader });
       const format = gpu.getPreferredCanvasFormat();
       const present = device.createRenderPipeline({
@@ -177,8 +217,8 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         vertex: { module: presentModule, entryPoint: 'vertex' },
         fragment: { module: presentModule, entryPoint: 'preview', targets: [{ format: 'rgba8unorm' }] },
       });
-      const compare = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const compareValue = new Float32Array(4);
+      const controls = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const controlValues = new Float32Array(8);
       const filteredView = texture.createView();
       const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
       const bindings = device.createBindGroup({
@@ -187,7 +227,7 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
           { binding: 0, resource: filteredView },
           { binding: 1, resource: sampler },
           { binding: 2, resource: input.createView() },
-          { binding: 3, resource: { buffer: compare } },
+          { binding: 3, resource: { buffer: controls } },
         ],
       });
       const previewBindings = device.createBindGroup({
@@ -281,11 +321,13 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
           upload(video);
           encoder = filter();
         }
-        compareValue[0] = options.split;
-        compareValue[1] = options.strength;
-        compareValue[2] = Number(options.darken);
-        compareValue[3] = Number(options.thin);
-        device.queue.writeBuffer(compare, 0, compareValue);
+        controlValues[0] = options.split;
+        controlValues[1] = options.strength;
+        controlValues[2] = Number(options.darken);
+        controlValues[3] = Number(options.thin);
+        controlValues[4] = Number(options.clarity);
+        controlValues[5] = Number(options.vivid);
+        device.queue.writeBuffer(controls, 0, controlValues);
         render(encoder, context.getCurrentTexture().createView(), present, bindings);
         device.queue.submit([encoder.finish()]);
         return { done: device.queue.onSubmittedWorkDone() };

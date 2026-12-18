@@ -10,6 +10,8 @@ const mode = byId('mode');
 const resolution = byId('resolution');
 const strength = byId('strength');
 const denoise = byId('denoise');
+const clarity = byId('clarity');
+const vivid = byId('vivid');
 const darken = byId('darken');
 const thin = byId('thin');
 const compare = byId('compare');
@@ -34,7 +36,7 @@ let lastFrameCheck = -Infinity;
 let lastVideoCallback = -Infinity;
 let lastPaintTime = -1;
 let watchdog;
-const preferences = [enabled, mode, resolution, strength, denoise, darken, thin, compare];
+const preferences = [enabled, mode, resolution, strength, denoise, clarity, vivid, darken, thin, compare];
 
 try {
   const saved = JSON.parse(localStorage.getItem('upscale-controls') || '{}');
@@ -114,6 +116,8 @@ const presentation = () => ({
   strength: Number(strength.value) / 100,
   darken: darken.checked,
   thin: thin.checked,
+  clarity: clarity.checked,
+  vivid: vivid.checked,
 });
 
 async function rebuild() {
@@ -354,7 +358,7 @@ document.addEventListener('keydown', (event) => {
   }
 });
 for (const control of [enabled, mode, resolution, denoise]) control.addEventListener('change', rebuild);
-for (const control of [darken, thin]) control.addEventListener('change', () => paint());
+for (const control of [clarity, vivid, darken, thin]) control.addEventListener('change', () => paint());
 compare.addEventListener('change', () => { updateOverlay(); paint(); });
 split.addEventListener('input', () => { updateOverlay(); paint(); });
 strength.addEventListener('input', () => {

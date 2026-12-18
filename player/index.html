@@ -61,6 +61,7 @@
             <option value="balanced">Anime4K · Balanced</option>
             <option value="tuned" selected>Anime4K · Playback detail</option>
             <option value="quality">Anime4K · A+A UL</option>
+            <option value="artcnn">ArtCNN · Clean lines (2×)</option>
           </select>
           <label class="field" for="resolution">Upscale limit</label>
           <select id="resolution">
@@ -72,6 +73,8 @@
           <label class="field strength-label" for="strength">Filter strength <output id="strength-value" for="strength">100%</output></label>
           <input id="strength" type="range" min="0" max="100" value="100" aria-label="Filter strength" />
           <label class="toggle"><input id="denoise" type="checkbox" role="switch" /> Bilateral denoise</label>
+          <label class="toggle"><input id="clarity" type="checkbox" role="switch" /> Edge clarity</label>
+          <label class="toggle"><input id="vivid" type="checkbox" role="switch" /> Vivid SDR color</label>
           <label class="toggle"><input id="darken" type="checkbox" role="switch" /> Darken lines</label>
           <label class="toggle"><input id="thin" type="checkbox" role="switch" /> Thin lines</label>
           <label class="toggle"><input id="compare" type="checkbox" role="switch" /> Compare with original</label>
