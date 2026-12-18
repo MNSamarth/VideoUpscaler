@@ -16,6 +16,7 @@ import torch
 from anime4k_clip import shader_chain
 from pipeline.adaptive import analyze_shots
 from pipeline.deconvolution import deconvolve_luminance
+from pipeline.playback_model import PlaybackModel, export_shader
 from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
 from pipeline.postprocess import (
     FramePostprocessor, compute_target_dimensions, merge_cinematic_detail,
@@ -38,6 +39,20 @@ def media_timeline(path):
 
 
 class RestorationTests(unittest.TestCase):
+    def test_playback_model_starts_as_bilinear_and_exports_a_twofold_shader(self):
+        model = PlaybackModel()
+        luma = torch.linspace(0, 1, 48).reshape(1, 1, 6, 8)
+        expected = torch.nn.functional.interpolate(luma, scale_factor=2, mode="bilinear", align_corners=False)
+        torch.testing.assert_close(model(luma), expected)
+        self.assertEqual(sum(weight.numel() for weight in model.parameters()), 956)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "model.glsl")
+            export_shader(model, path)
+            shader = path.read_text(encoding="ascii")
+        self.assertEqual(shader.count("//!HOOK LUMA"), 6)
+        self.assertIn("//!WIDTH HOOKED.w 2 *", shader)
+        self.assertIn("//!HEIGHT HOOKED.h 2 *", shader)
+
     def test_anime4k_a_plus_a_repeats_restore_and_keeps_line_effects_optional(self):
         normal = shader_chain("a+a", False, False)
         self.assertEqual(normal[:4], [
@@ -48,6 +63,19 @@ class RestorationTests(unittest.TestCase):
             "Anime4K_Darken_HQ.glsl", "Anime4K_Thin_HQ.glsl",
         ])
         self.assertIn("Anime4K_Upscale_Denoise_CNN_x2_M.glsl", shader_chain("c+a", False, False))
+
+    def test_anime4k_custom_ul_chain_preserves_order_and_repeated_stages(self):
+        stages = ["clamp-highlights", "restore:ul", "upscale:ul", "restore:ul", "auto-downscale", "upscale:ul", "denoise"]
+        self.assertEqual(shader_chain("a", False, False, stages), [
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_UL.glsl",
+            "Anime4K_Upscale_CNN_x2_UL.glsl",
+            "Anime4K_Restore_CNN_UL.glsl",
+            "Anime4K_AutoDownscalePre_x2.glsl",
+            "Anime4K_AutoDownscalePre_x4.glsl",
+            "Anime4K_Upscale_CNN_x2_UL.glsl",
+            "Anime4K_Denoise_Bilateral_Mean.glsl",
+        ])
 
     def test_interpolation_keeps_source_slots_and_holds_at_cuts_and_the_end(self):
         with tempfile.TemporaryDirectory() as directory:

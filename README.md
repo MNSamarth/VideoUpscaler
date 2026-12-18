@@ -20,6 +20,42 @@ For a new environment, install CUDA PyTorch as described in [requirements.txt](r
 
 Use at least five seconds for a visual comparison. Use the same excerpt and resolution on both sides when judging a finish.
 
+## GPU playback filters
+
+`playback_filter.py` runs one or more libplacebo shaders through FFmpeg and Vulkan. Repeat `--shader` to append shaders in order. `--finish vivid` applies the SDR color curve on the GPU and `--clarity` adds bounded local contrast. `--benchmark` times decoding and GPU filtering without an output encode. The measurements include initialization and exclude a player compositor.
+
+```powershell
+# Measure the rendering path without creating a video.
+.venv/Scripts/python.exe playback_filter.py compressed_live.mp4 --shader models/playback-live.glsl `
+  --finish vivid --clarity 0.75 --vulkan-device NVIDIA --benchmark
+
+# Export the same stack for visual review.
+.venv/Scripts/python.exe playback_filter.py compressed_live.mp4 enhanced_live.mp4 `
+  --shader models/playback-live.glsl --finish vivid --clarity 0.75 --vulkan-device NVIDIA
+```
+
+### Train a small live-action shader
+
+`train_playback_model.py` fits a 956-weight 2× luma CNN from 8-bit `yuv420p` clip pairs with matching frame timestamps. Create low-resolution clips by downscaling the reference to half width and height and encoding at the intended playback compression level. Use multiple sources or compression strengths through repeated `--pair LOW HIGH` options. The model predicts bounded detail corrections and exports a GLSL shader usable by libplacebo. Keep trained shaders under `models`.
+
+```powershell
+.venv/Scripts/python.exe train_playback_model.py models/playback-live.glsl `
+  --pair compressed_live_train.mp4 live_train_master.mp4 --steps 3000
+```
+
+For animation, try the official [ArtCNN C4F16 DS shader](https://github.com/Artoriuz/ArtCNN/releases/download/v1.6.2/ArtCNN_C4F16_DS.glsl) as a playback filter. For a meaningful storage test, use footage held out of training. Compare a plain upscale and shader output from the same compressed stream with a similar-rate native-resolution encode. `evaluate_playback.py REFERENCE CANDIDATE ...` reports luma PSNR, edge RMSE, and temporal error. Measure storage bitrate on the compressed input streams. The review exports use their own encoding settings.
+
+### Playback and storage check
+
+These excerpts were held out of training. The half-resolution stream was encoded with AVC and used unchanged for the plain Lanczos resize and the GPU shader. The quality comparison used the original tonal balance.
+
+| Excerpt | Half-resolution stream | Lanczos luma PSNR | Shader luma PSNR | Native encode at similar rate |
+| --- | ---: | ---: | ---: | --- |
+| `test3`, 6 seconds | 763.5 kbps | 35.52 dB | 35.56 dB, trained luma CNN | 34.46 dB at 767.8 kbps |
+| `test4`, 5 seconds | 272.6 kbps | 35.37 dB | 35.33 dB, ArtCNN DS | 36.66 dB at 269.3 kbps |
+
+On the GTX 1660 Ti, the live-action shader with Vivid and clarity measured 93.7 fps at 3832 × 1640. ArtCNN DS measured 28.5 fps at 2868 × 2156, and 80.1 fps at 1432 × 1076. These are decode and filter throughput measurements.
+
 ## Clearer definition by source type
 
 Choose a profile based on the source. The profiles default to the original tonal balance and frame cadence. They leave still-area averaging and grain off so you can evaluate detail directly.
@@ -59,6 +95,17 @@ Extract the GLSL files from the [Anime4K v4.0.1 release](https://github.com/bloc
 
 ```powershell
 .venv/Scripts/python.exe anime4k_clip.py test4.mp4 anime4k_preview.mp4 --mode a+a --vulkan-device NVIDIA --start 9.3 --duration 5 --crf 13
+```
+
+For a custom chain, repeat `--stage` in the desired order. The CNN stages have `:m` and `:ul` variants. `auto-downscale` uses the upstream target-dependent fit shaders. `denoise` uses bilateral mean and `deblur` uses DoG. Each shader runs at its upstream processing hook.
+
+This example uses UL for both restoration and both upscale stages, then applies bilateral mean. Remove the final `--stage denoise` to compare the same chain without that pass.
+
+```powershell
+.venv/Scripts/python.exe anime4k_clip.py test4.mp4 anime4k_ul_preview.mp4 `
+  --stage clamp-highlights --stage restore:ul --stage upscale:ul --stage restore:ul `
+  --stage auto-downscale --stage upscale:ul --stage denoise `
+  --vulkan-device NVIDIA --start 9.3 --duration 5 --crf 13
 ```
 
 ## Multi-frame remaster
