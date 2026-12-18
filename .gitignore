@@ -7,6 +7,10 @@ __pycache__/
 .env
 .env.*
 !.env.example
+player/node_modules/
+player/dist/
+player/.browser-profile/
+player/quality-results/
 
 # Local model files
 models/

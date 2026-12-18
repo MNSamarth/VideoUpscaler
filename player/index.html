@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#14161b" />
+    <link rel="icon" href="data:," />
+    <title>Video Upscaler</title>
+    <script type="module" src="/src/player.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Video Upscaler</div>
+      <button id="open-file" class="button primary" type="button">Open video</button>
+      <input id="file" type="file" accept="video/*,.mkv" hidden />
+    </header>
+    <main class="layout">
+      <section class="viewer" id="viewer" aria-label="Video player">
+        <div class="file-info">
+          <strong id="filename">Local playback</strong>
+          <span id="source-info"></span>
+        </div>
+        <div class="stage" id="stage">
+          <video id="video" playsinline preload="metadata" aria-label="Source video"></video>
+          <canvas id="output" hidden aria-label="Upscaled video"></canvas>
+          <div id="split-overlay" hidden>
+            <span class="compare-tag original-tag">Original</span>
+            <span class="compare-tag filter-tag">Upscaled</span>
+            <div class="split-line"></div>
+            <input id="split" type="range" min="5" max="95" value="50" aria-label="Comparison divider" />
+          </div>
+          <div id="empty" class="empty">
+            <span class="empty-mark" aria-hidden="true">▶</span>
+            <button id="empty-open" type="button" class="button primary">Choose a video</button>
+            <span>or drop a file here</span>
+          </div>
+        </div>
+        <div class="transport">
+          <input id="seek" type="range" min="0" max="0.01" value="0" step="any" aria-label="Seek" disabled />
+          <div class="transport-row">
+            <button class="button" id="play" type="button" disabled>Play</button>
+            <span class="clock" id="clock">0:00 / 0:00</span>
+            <div class="audio">
+              <button class="button" id="mute" type="button" aria-pressed="false" disabled>Mute</button>
+              <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Volume" disabled />
+            </div>
+            <button class="button" id="fullscreen" type="button" disabled>Full screen</button>
+          </div>
+        </div>
+      </section>
+      <aside class="settings" aria-label="Upscale settings">
+        <div class="settings-top">
+          <h1>Upscale filter</h1>
+          <span id="gpu-state" class="badge">Checking GPU</span>
+        </div>
+        <fieldset id="filter-settings" disabled>
+          <legend class="sr-only">Filter settings</legend>
+          <label class="toggle master-toggle"><input id="enabled" type="checkbox" role="switch" checked /> Enable upscale</label>
+          <label class="field" for="mode">Mode</label>
+          <select id="mode">
+            <option value="balanced">Anime4K · Balanced</option>
+            <option value="tuned" selected>Anime4K · Playback detail</option>
+            <option value="quality">Anime4K · A+A UL</option>
+          </select>
+          <label class="field" for="resolution">Upscale limit</label>
+          <select id="resolution">
+            <option value="1080">1080p</option>
+            <option value="1440" selected>1440p</option>
+            <option value="2160">2160p</option>
+            <option value="source2x">2× source</option>
+          </select>
+          <label class="field strength-label" for="strength">Filter strength <output id="strength-value" for="strength">100%</output></label>
+          <input id="strength" type="range" min="0" max="100" value="100" aria-label="Filter strength" />
+          <label class="toggle"><input id="denoise" type="checkbox" role="switch" /> Bilateral denoise</label>
+          <label class="toggle"><input id="darken" type="checkbox" role="switch" /> Darken lines</label>
+          <label class="toggle"><input id="thin" type="checkbox" role="switch" /> Thin lines</label>
+          <label class="toggle"><input id="compare" type="checkbox" role="switch" /> Compare with original</label>
+        </fieldset>
+        <dl class="stats">
+          <div><dt>Filter output</dt><dd id="output-size">—</dd></div>
+          <div><dt>Filter latency</dt><dd id="gpu-time">—</dd></div>
+          <div><dt>Filtered frames</dt><dd id="processed">—</dd></div>
+          <div><dt>Skipped by filter</dt><dd id="skipped">—</dd></div>
+        </dl>
+        <p id="status" class="status" role="status" aria-live="polite"></p>
+      </aside>
+    </main>
+  </body>
+</html>

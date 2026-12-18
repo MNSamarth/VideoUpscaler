@@ -2,6 +2,24 @@
 
 Restore progressive SDR footage locally. The default uses NomosUni SPAN for compression cleanup and blends it with a Lanczos resize of the source at 1080p. Temporal cleanup uses adjacent frames in still areas and backs off near motion and cuts. A fixed shadow curve lifts dim areas without per-frame exposure changes. The default adds no grain and keeps the original frame cadence.
 
+## WebGPU playback app
+
+Open `player/Start-Player.cmd` on Windows, or run the following from `player` with Node.js 22.12 or later:
+
+```powershell
+npm ci
+npm run build
+npm start
+```
+
+Open a local video in the player. **Enable upscale** switches between filtered and original playback while retaining the selected settings. **Anime4K · Playback detail** does both restoration passes before doubling, when the frame has fewer pixels. **Balanced** uses a lighter single restore and doubling pass. **A+A UL** uses the public [Anime4K WebGPU](https://github.com/Anime4KWebBoost/Anime4K-WebGPU) UL restoration and upscale stages with a second restore after enlargement. The resolution limit controls output size. The strength slider blends source texture into the result. Bilateral denoise, line darkening, and line thinning each have a switch. Enable **Compare with original** and drag the divider to compare both treatments of the same decoded frame. The player displays filter resolution, rendering latency, and skipped filter frames.
+
+The player uses the browser's local file decoder and WebGPU. The video stays on the machine. The Windows launcher opens Chrome or Edge in a local app window and requests the high-performance GPU. In browsers without a WebGPU adapter, original playback remains available. Use `npm run preview -- --open` to open it in a regular browser tab. A browser test can be run with `npm run test:browser` while the preview server is running. Set `PLAYER_TEST_VIDEO` to a local sample path, or place `test4.mp4` at the repository root.
+
+Playback follows the decoded source cadence. A 60 fps input can present 60 source frames per second when the selected filter fits the GPU budget. The separate [RIFE workflow](#double-the-frame-rate) can prepare an interpolated 60 fps clip ahead of playback.
+
+In the Chrome test on the GTX 1660 Ti, Playback Detail processed about 28 frames/s at 2868 × 2156 on `test4`. A+A UL processed about 9 frames/s at 2873 × 2160 on the same scene. Balanced processed 56 frames/s at a 1080p output on a separate native 60 fps excerpt. These are short playback measurements with the app's frame scheduling and browser decode active.
+
 ## Run on Windows
 
 Source footage, rendered previews, and model weights are local files. Place your own footage in the workspace and put the models for your chosen mode in the `models` directory.

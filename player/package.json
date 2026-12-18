@@ -1,0 +1,23 @@
+{
+  "name": "video-upscaler-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4173 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    "start": "node launch.mjs",
+    "test:browser": "node tests/playback.mjs"
+  },
+  "dependencies": {
+    "anime4k-webgpu": "1.0.0"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1",
+    "vite": "8.4.4"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
