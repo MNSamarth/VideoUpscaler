@@ -43,6 +43,7 @@ input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 .stage { position: relative; isolation: isolate; overflow: hidden; width: 100%; aspect-ratio: 16 / 9; max-height: max(180px, calc(100dvh - 220px)); background: #08090b; }
 .stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .stage canvas { pointer-events: none; }
+.stage canvas[hidden] { display: block !important; visibility: hidden; }
 .stage.dragging { outline: 2px solid var(--accent); outline-offset: -2px; }
 .empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; color: var(--muted); font-size: 13px; background: #08090b; }
 .empty-mark { color: var(--accent); padding: 7px 14px 7px 16px; border: 1px solid #3c6350; border-radius: 8px; }

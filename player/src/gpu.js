@@ -17,6 +17,10 @@ struct VertexOutput {
   return VertexOutput(vec4f(positions[index], 0.0, 1.0), coords[index]);
 }
 
+@fragment fn preview(@location(0) uv: vec2f) -> @location(0) vec4f {
+  return textureSampleLevel(frame, frameSampler, uv, 0.0);
+}
+
 fn luma(color: vec3f) -> f32 {
   return dot(color, vec3f(0.2126, 0.7152, 0.0722));
 }
@@ -59,6 +63,7 @@ function makeStages(device, inputTexture, output, mode, denoise) {
     const stage = new Stage({ device, inputTexture: texture, ...options });
     stages.push(stage);
     texture = stage.getOutputTexture();
+    return stage;
   };
   const fit = (width, height) => {
     if (texture.width > width || texture.height > height) {
@@ -84,7 +89,12 @@ function makeStages(device, inputTexture, output, mode, denoise) {
     if (output.height > texture.height * 1.2) add(CNNx2M);
   }
   fit(output.width, output.height);
-  if (denoise) add(BilateralMean);
+  if (denoise) {
+    const bilateral = add(BilateralMean);
+    // Both sigmas must be positive. A half-pixel spatial sigma uses a 3×3 kernel.
+    bilateral.updateParam('strength', 0.18);
+    bilateral.updateParam('strength2', 0.5);
+  }
   return { stages, texture };
 }
 
@@ -93,21 +103,46 @@ async function checked(device, operation) {
   device.pushErrorScope('validation');
   let result;
   try {
-    result = await operation();
+    result = operation();
   } finally {
-    const invalid = await device.popErrorScope();
-    const memory = await device.popErrorScope();
+    const [invalid, memory] = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
     if (invalid || memory) throw new Error((invalid || memory).message);
   }
   return result;
 }
 
-export async function createGpuRenderer(canvas, video, { mode, maxHeight, denoise }) {
+const previewSize = { width: 32, height: 24 };
+const previewRow = 256;
+
+function containsPicture(pixels, row) {
+  for (let y = 0; y < previewSize.height; y += 1) {
+    for (let x = 0; x < previewSize.width; x += 1) {
+      const i = y * row + x * 4;
+      if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) > 6) return true;
+    }
+  }
+  return false;
+}
+
+function frameReader({ width, height }) {
+  const scratch = document.createElement('canvas');
+  scratch.width = width;
+  scratch.height = height;
+  const context = scratch.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new Error('Could not open a decoded frame reader.');
+  return (source) => {
+    context.drawImage(source, 0, 0, width, height);
+    return context.getImageData(0, 0, width, height);
+  };
+}
+
+export async function createGpuRenderer(canvas, video, { mode, maxHeight, denoise, onError }) {
   const gpu = navigator.gpu;
   if (!gpu) throw new Error('WebGPU is unavailable in this browser.');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('The browser could not find a WebGPU adapter.');
   const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', ({ error }) => onError(error));
   const inputSize = { width: video.videoWidth, height: video.videoHeight };
   const scale = mode === 'quality' ? 4 : 2;
   const height = Math.max(inputSize.height, Math.min(maxHeight, inputSize.height * scale));
@@ -137,56 +172,134 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         vertex: { module: presentModule, entryPoint: 'vertex' },
         fragment: { module: presentModule, entryPoint: 'fragment', targets: [{ format }] },
       });
+      const preview = device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: presentModule, entryPoint: 'vertex' },
+        fragment: { module: presentModule, entryPoint: 'preview', targets: [{ format: 'rgba8unorm' }] },
+      });
       const compare = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const compareValue = new Float32Array(4);
+      const filteredView = texture.createView();
+      const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
       const bindings = device.createBindGroup({
         layout: present.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: texture.createView() },
-          { binding: 1, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
+          { binding: 0, resource: filteredView },
+          { binding: 1, resource: sampler },
           { binding: 2, resource: input.createView() },
           { binding: 3, resource: { buffer: compare } },
         ],
       });
+      const previewBindings = device.createBindGroup({
+        layout: preview.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: filteredView }, { binding: 1, resource: sampler }],
+      });
+      const previewTexture = device.createTexture({
+        size: previewSize, format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      const previewView = previewTexture.createView();
+      const previewBuffer = device.createBuffer({
+        size: previewRow * previewSize.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
       let context;
       let destroyed = false;
+      let readDecoded;
+      let readPreview;
 
-      function draw(options) {
+      function upload(source) {
+        if (!readDecoded) {
+          device.queue.copyExternalImageToTexture({ source }, { texture: input }, inputSize);
+          return;
+        }
+        const { data } = readDecoded(source);
+        device.queue.writeTexture({ texture: input }, data, { bytesPerRow: inputSize.width * 4 }, inputSize);
+      }
+
+      function filter() {
+        const encoder = device.createCommandEncoder();
+        for (const stage of stages) stage.pass(encoder);
+        return encoder;
+      }
+
+      function render(encoder, view, pipeline, bindGroup) {
+        const pass = encoder.beginRenderPass({ colorAttachments: [{
+          view, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store',
+        }] });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, bindGroup);
+        pass.draw(3);
+        pass.end();
+      }
+
+      async function inspectFrame(frame) {
+        await checked(device, () => upload(frame));
+        if (destroyed) return false;
+        const encoder = filter();
+        render(encoder, previewView, preview, previewBindings);
+        encoder.copyTextureToBuffer({ texture: previewTexture }, { buffer: previewBuffer, bytesPerRow: previewRow }, previewSize);
+        device.queue.submit([encoder.finish()]);
+        await previewBuffer.mapAsync(GPUMapMode.READ);
+        try {
+          return containsPicture(new Uint8Array(previewBuffer.getMappedRange()), previewRow);
+        } finally {
+          previewBuffer.unmap();
+        }
+      }
+
+      async function verifyFrame() {
+        // GPU readback can finish after the video has advanced to another scene.
+        const frame = typeof VideoFrame === 'function'
+          ? new VideoFrame(video, { timestamp: Math.round(video.currentTime * 1_000_000) })
+          : await createImageBitmap(video);
+        try {
+          let hasPicture;
+          try {
+            hasPicture = await inspectFrame(frame);
+          } catch (error) {
+            if (destroyed || readDecoded) throw error;
+          }
+          if (hasPicture || destroyed) return hasPicture;
+          readPreview ??= frameReader(previewSize);
+          if (!containsPicture(readPreview(frame).data, previewSize.width * 4)) return false;
+          if (readDecoded) throw new Error('The GPU returned a blank frame. The original video is playing.');
+          readDecoded = frameReader(inputSize);
+          hasPicture = await inspectFrame(frame);
+          if (hasPicture || destroyed) return hasPicture;
+          throw new Error('The GPU returned a blank frame. The original video is playing.');
+        } finally {
+          frame.close();
+        }
+      }
+
+      async function draw(options, { verify, starting }) {
+        let encoder;
+        if (verify) {
+          const hasPicture = await verifyFrame();
+          if (destroyed || (starting && !hasPicture)) return null;
+          encoder = device.createCommandEncoder();
+        } else {
+          upload(video);
+          encoder = filter();
+        }
         compareValue[0] = options.split;
         compareValue[1] = options.strength;
         compareValue[2] = Number(options.darken);
         compareValue[3] = Number(options.thin);
         device.queue.writeBuffer(compare, 0, compareValue);
-        device.queue.copyExternalImageToTexture({ source: video }, { texture: input }, inputSize);
-        const encoder = device.createCommandEncoder();
-        for (const stage of stages) stage.pass(encoder);
-        const pass = encoder.beginRenderPass({ colorAttachments: [{
-          view: context.getCurrentTexture().createView(),
-          clearValue: { r: 0, g: 0, b: 0, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store',
-        }] });
-        pass.setPipeline(present);
-        pass.setBindGroup(0, bindings);
-        pass.draw(3);
-        pass.end();
+        render(encoder, context.getCurrentTexture().createView(), present, bindings);
         device.queue.submit([encoder.finish()]);
-        return device.queue.onSubmittedWorkDone();
+        return { done: device.queue.onSubmittedWorkDone() };
       }
 
       return {
         inputSize, output, lost: device.lost,
         adapter: adapter.info?.description || adapter.info?.vendor || 'WebGPU adapter',
-        async attach(options) {
-          if (destroyed) return;
-          await checked(device, () => {
-            context = canvas.getContext('webgpu');
-            if (!context) throw new Error('Could not open a WebGPU canvas.');
-            canvas.width = output.width;
-            canvas.height = output.height;
-            context.configure({ device, format, alphaMode: 'opaque' });
-            return draw(options);
-          });
+        attach() {
+          context = canvas.getContext('webgpu');
+          if (!context) throw new Error('Could not open a WebGPU canvas.');
+          canvas.width = output.width;
+          canvas.height = output.height;
+          context.configure({ device, format, alphaMode: 'opaque' });
         },
         draw,
         destroy() {

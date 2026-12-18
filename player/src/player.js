@@ -30,6 +30,10 @@ let skipped = 0;
 let processed = 0;
 let latency = 0;
 let lastStatUpdate = 0;
+let lastFrameCheck = -Infinity;
+let lastVideoCallback = -Infinity;
+let lastPaintTime = -1;
+let watchdog;
 const preferences = [enabled, mode, resolution, strength, denoise, darken, thin, compare];
 
 try {
@@ -79,15 +83,18 @@ function sizeOverlay() {
 }
 
 function stopFilter() {
+  canvas.hidden = true;
   renderer?.destroy();
   renderer = undefined;
-  canvas.hidden = true;
   busy = false;
   repaint = false;
   skipped = 0;
   processed = 0;
   latency = 0;
   lastStatUpdate = 0;
+  lastFrameCheck = -Infinity;
+  lastPaintTime = -1;
+  delete canvas.dataset.frameTime;
   byId('output-size').textContent = '—';
   byId('gpu-time').textContent = '—';
   byId('processed').textContent = '—';
@@ -118,8 +125,16 @@ async function rebuild() {
     status(gpuAvailable ? '' : 'Original playback is available. Enable WebGPU in a supported browser for filtering.');
     return;
   }
-  const maxHeight = resolution.value === 'source2x' ? video.videoHeight * 2 : Number(resolution.value);
-  const settings = { mode: mode.value, maxHeight, denoise: denoise.checked };
+  let maxHeight = resolution.value === 'source2x' ? video.videoHeight * 2 : Number(resolution.value);
+  if (resolution.value === '2160') {
+    maxHeight = Math.min(maxHeight, Math.floor(3840 * video.videoHeight / video.videoWidth));
+  }
+  const settings = {
+    mode: mode.value, maxHeight, denoise: denoise.checked,
+    onError(error) {
+      if (revision === generation) originalAfterError(error);
+    },
+  };
   gpuState.textContent = 'Starting filter';
   status('Loading GPU shaders…');
   let candidate;
@@ -137,25 +152,8 @@ async function rebuild() {
         originalAfterError(new Error(info.message || 'The WebGPU device was lost.'));
       }
     });
-    busy = true;
-    const firstFrame = performance.now();
-    const mediaTime = video.currentTime;
-    await candidate.attach(presentation());
-    if (revision !== generation) return;
-    busy = false;
-    processed = 1;
-    latency = performance.now() - firstFrame;
-    canvas.dataset.frameTime = String(mediaTime);
-    canvas.hidden = false;
-    byId('output-size').textContent = `${candidate.output.width} × ${candidate.output.height}`;
-    byId('processed').textContent = '1';
-    byId('skipped').textContent = '0';
-    gpuState.textContent = 'GPU active';
-    gpuState.title = candidate.adapter;
-    status('');
-    updateOverlay();
-    sizeOverlay();
-    if (repaint) paint();
+    candidate.attach();
+    paint();
   } catch (error) {
     if (revision === generation) originalAfterError(error);
   }
@@ -169,14 +167,28 @@ async function paint(fromVideo = false) {
     else if (!fromVideo) repaint = true;
     return;
   }
-  if (canvas.hidden) return;
   busy = true;
   repaint = false;
   const started = performance.now();
   const mediaTime = video.currentTime;
+  lastPaintTime = mediaTime;
+  const starting = canvas.hidden;
+  const verify = starting || started - lastFrameCheck >= 750;
   try {
-    await active.draw(presentation());
+    const frame = await active.draw(presentation(), { verify, starting });
+    if (renderer !== active || !frame) return;
+    await frame.done;
     if (renderer !== active) return;
+    if (verify) lastFrameCheck = started;
+    if (starting) {
+      canvas.hidden = false;
+      byId('output-size').textContent = `${active.output.width} × ${active.output.height}`;
+      gpuState.textContent = 'GPU active';
+      gpuState.title = active.adapter;
+      status('');
+      updateOverlay();
+      sizeOverlay();
+    }
     processed += 1;
     canvas.dataset.frameTime = String(mediaTime);
     const elapsed = performance.now() - started;
@@ -198,13 +210,21 @@ async function paint(fromVideo = false) {
 }
 
 function pictureLoop() {
-  video.requestVideoFrameCallback(() => {
+  video.requestVideoFrameCallback((now) => {
+    lastVideoCallback = now;
     paint(true);
     pictureLoop();
   });
 }
 if (video.requestVideoFrameCallback) pictureLoop();
-else video.addEventListener('timeupdate', () => paint(true));
+
+function watchPicture(now) {
+  if (video.paused || video.ended) return;
+  if (!busy && now - lastVideoCallback > 150 && Math.abs(video.currentTime - lastPaintTime) >= 1 / 60) {
+    paint(true);
+  }
+  watchdog = requestAnimationFrame(watchPicture);
+}
 
 function enableTransport(enabled) {
   for (const id of ['seek', 'play', 'mute', 'volume', 'fullscreen']) byId(id).disabled = !enabled;
@@ -287,9 +307,19 @@ video.addEventListener('error', () => {
 });
 video.addEventListener('timeupdate', timeline);
 video.addEventListener('durationchange', timeline);
-video.addEventListener('seeked', () => paint());
-video.addEventListener('play', () => { play.textContent = 'Pause'; });
-video.addEventListener('pause', () => { play.textContent = 'Play'; });
+video.addEventListener('seeked', () => {
+  lastFrameCheck = -Infinity;
+  paint();
+});
+video.addEventListener('play', () => {
+  play.textContent = 'Pause';
+  lastVideoCallback = performance.now();
+  watchdog = requestAnimationFrame(watchPicture);
+});
+video.addEventListener('pause', () => {
+  play.textContent = 'Play';
+  cancelAnimationFrame(watchdog);
+});
 play.addEventListener('click', togglePlay);
 video.addEventListener('click', togglePlay);
 seek.addEventListener('input', () => {
