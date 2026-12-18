@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -84,6 +85,25 @@ def vivid_finish(image: np.ndarray) -> np.ndarray:
     gain = np.minimum(gain, (1 - graded) / np.maximum(brightest - luma, 1e-6))
     chroma = image - luma[:, :, None]
     return np.clip(graded[:, :, None] + gain[:, :, None] * chroma, 0, 1)
+
+
+@lru_cache(maxsize=1)
+def _vivid_rgb24_table() -> np.ndarray:
+    """Cache the fixed SDR grade for direct application to 8-bit RGB."""
+    levels = np.arange(256, dtype=np.float32) / 255
+    table = np.empty((256, 256, 256, 3), dtype=np.uint8)
+    colors = np.empty((256, 256, 3), dtype=np.float32)
+    colors[:, :, 1] = levels[:, None]
+    colors[:, :, 2] = levels[None, :]
+    for red, value in enumerate(levels):
+        colors[:, :, 0] = value
+        table[red] = (255 * vivid_finish(colors) + 0.5).astype(np.uint8)
+    return table
+
+
+def vivid_rgb24(rgb: np.ndarray) -> np.ndarray:
+    red, green, blue = cv2.split(rgb)
+    return _vivid_rgb24_table()[red, green, blue]
 
 
 def multiscale_luma_correction(luma: np.ndarray, strength: float) -> np.ndarray:
@@ -201,6 +221,10 @@ class FramePostprocessor:
         self, src_rgb_u8: np.ndarray, ai_tensor: torch.Tensor | None = None
     ) -> np.ndarray:
         """Return contiguous RGB24 at the target dimensions."""
+        if (self.vivid and ai_tensor is None and not (self.cinematic or self.shadow_lift or self.detail
+                                                     or self.grain_strength)
+                and src_rgb_u8.shape[:2] == (self.out_height, self.out_width)):
+            return vivid_rgb24(src_rgb_u8)
         if ai_tensor is None or self.ai_strength < 1 or self.cinematic:
             source = self._resize(src_rgb_u8.astype(np.float32) / 255, cv2.INTER_LANCZOS4)
             np.clip(source, 0, 1, out=source)

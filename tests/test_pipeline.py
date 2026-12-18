@@ -13,16 +13,18 @@ import cv2
 import numpy as np
 import torch
 
+from anime4k_clip import shader_chain
 from pipeline.adaptive import analyze_shots
 from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
 from pipeline.postprocess import (
     FramePostprocessor, compute_target_dimensions, merge_cinematic_detail,
-    multiscale_luma_correction, temporal_cleanup, vivid_finish,
+    multiscale_luma_correction, temporal_cleanup, vivid_finish, vivid_rgb24,
 )
 from pipeline.realbasicvsr import _BasicVSR
 from pipeline.temporal_windows import TemporalWindows
 from pipeline.timed_video import render_video
+from interpolate_clip import restore_original_frames
 from upscale_clip import ANIMATION_WEIGHTS, DEFAULT_MODEL, LIVE_ACTION_WEIGHTS, animation_target_height, parse_args
 
 
@@ -36,6 +38,35 @@ def media_timeline(path):
 
 
 class RestorationTests(unittest.TestCase):
+    def test_anime4k_a_plus_a_repeats_restore_and_keeps_line_effects_optional(self):
+        normal = shader_chain("a+a", False, False)
+        self.assertEqual(normal[:4], [
+            "Anime4K_Clamp_Highlights.glsl", "Anime4K_Restore_CNN_M.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl", "Anime4K_Restore_CNN_M.glsl",
+        ])
+        self.assertEqual(shader_chain("a+a", True, True)[1:3], [
+            "Anime4K_Darken_HQ.glsl", "Anime4K_Thin_HQ.glsl",
+        ])
+        self.assertIn("Anime4K_Upscale_Denoise_CNN_x2_M.glsl", shader_chain("c+a", False, False))
+
+    def test_interpolation_keeps_source_slots_and_holds_at_cuts_and_the_end(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original, doubled = Path(directory, "original"), Path(directory, "doubled")
+            original.mkdir()
+            doubled.mkdir()
+            for index in range(1, 4):
+                (original / f"{index:08d}.png").write_bytes(bytes([index]))
+            for index in range(1, 7):
+                (doubled / f"{index:08d}.png").write_bytes(bytes([10 + index]))
+            restore_original_frames(original, doubled, 3, {1, 2})
+            sequence = [file.read_bytes()[0] for file in sorted(doubled.iterdir())]
+        self.assertEqual(sequence, [1, 12, 2, 2, 3, 3])
+
+    def test_rgb24_vivid_matches_the_float_grade(self):
+        rgb = np.random.default_rng(31).integers(0, 256, (48, 64, 3), dtype=np.uint8)
+        expected = (vivid_finish(rgb.astype(np.float32) / 255) * 255 + 0.5).astype(np.uint8)
+        np.testing.assert_array_equal(vivid_rgb24(rgb), expected)
+
     def test_animation_default_height_increases_hd_sources_and_keeps_larger_masters(self):
         default = parse_args(["input.mp4", "--enhance", "animation"])
         explicit = parse_args(["input.mp4", "--enhance", "animation", "--target-height", "0"])

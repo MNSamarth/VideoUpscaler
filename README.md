@@ -51,6 +51,16 @@ Download the required checkpoints to `models` using these filenames. Both genera
 
 In a matched-size comparison, the animation profile cleaned up lettering on BigMP4’s public cartoon sample, and the live-action profile reduced blocking on the 480p skating sample. The live-action model softened some of the recorded skin texture on the HD close-up, so the HD detail profile is a better fit for that shot. On the test GTX 1660 Ti, the model previews used the existing automatic FP32 fallback. Use `--fp32` to start there directly if half precision overflows on your system.
 
+## Anime4K shader presets
+
+`anime4k_clip.py` runs the upstream [Anime4K shader chains](https://github.com/bloc97/Anime4K/blob/master/md/GLSL_Instructions_Advanced.md) through FFmpeg's `libplacebo` Vulkan filter. It offers the medium-size A, B, C, A+A, B+B, and C+A chains with optional `--darken-lines` and `--thin-lines`. Mode A+A repeats line restoration at a higher scale. Mode B uses a softer restoration pass, and Mode C denoises during enlargement.
+
+Extract the GLSL files from the [Anime4K v4.0.1 release](https://github.com/bloc97/Anime4K/releases/tag/v4.0.1) into `models/anime4k`. Use an FFmpeg build with Vulkan and `libplacebo` enabled. `--vulkan-device NVIDIA` selects the matching GPU on a multi-GPU system.
+
+```powershell
+.venv/Scripts/python.exe anime4k_clip.py test4.mp4 anime4k_preview.mp4 --mode a+a --vulkan-device NVIDIA --start 9.3 --duration 5 --crf 13
+```
+
 ## Multi-frame remaster
 
 Use `--remaster` for footage with visible compression, soft moving edges, or unstable detail. RealBasicVSR estimates motion between nearby frames, aligns their features, and reconstructs an enlarged frame. This mode uses OpenMMLab's checkpoint trained without an adversarial loss. It keeps shadow lift, sharpening, and grain at zero by default. Use the preview to check faces and fast motion before starting a long render.
@@ -84,6 +94,16 @@ Use `--finish original` for the original tonal balance. Pair `--finish cinematic
 
 ```powershell
 .venv/Scripts/python.exe upscale_clip.py test3.mp4 vivid_preview.mp4 --enhance hd-detail --finish vivid --start 6.3 --duration 6 --crf 13
+```
+
+## Double the frame rate
+
+Run `interpolate_clip.py` on a finished progressive SDR clip with a zero-based, constant-rate timeline. A 30 fps input becomes 60 fps. The script keeps the original frame positions, holds frames at detected cuts and the end, and copies the original audio. `--finish vivid` combines the color grade and interpolation before the final encode.
+
+Download the Windows archive from the [RIFE ncnn Vulkan release](https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029). Place `rife-ncnn-vulkan.exe`, `vcomp140.dll`, and the `rife-v4.6` model directory in `models/rife-runtime`. The script also uses FFmpeg. Use `--uhd` to select RIFE's mode for large frames and `--gpu` to select a Vulkan device when a computer has multiple GPUs.
+
+```powershell
+.venv/Scripts/python.exe interpolate_clip.py test4_animation_2x.mp4 test4_vivid_60fps.mp4 --finish vivid --uhd --crf 13
 ```
 
 ## Adaptive shot finish
