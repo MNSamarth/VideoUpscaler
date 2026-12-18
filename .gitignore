@@ -1,0 +1,30 @@
+# Python environments, caches, and local configuration
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+!.env.example
+
+# Local model files
+models/
+*.ckpt
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.torchscript
+
+# Source footage and generated media
+*.aac
+*.avi
+*.m2ts
+*.m4v
+*.mkv
+*.mov
+*.mp4
+*.mts
+*.wav
+*.webm

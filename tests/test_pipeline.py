@@ -1,0 +1,202 @@
+"""Regression checks for temporal cleanup and packet-preserving rendering."""
+
+import shutil
+import subprocess
+import tempfile
+import unittest
+from fractions import Fraction
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+import torch
+
+from pipeline.deconvolution import deconvolve_luminance
+from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
+from pipeline.postprocess import FramePostprocessor, compute_target_dimensions, merge_cinematic_detail, temporal_cleanup
+from pipeline.realbasicvsr import _BasicVSR
+from pipeline.temporal_windows import TemporalWindows
+from pipeline.timed_video import render_video
+
+
+def media_timeline(path):
+    with av.open(str(path)) as container:
+        video = [(frame.pts * frame.time_base) for frame in container.decode(video=0)]
+    with av.open(str(path)) as container:
+        audio = [(packet.pts * packet.time_base, bytes(packet))
+                 for packet in container.demux(audio=0) if packet.pts is not None]
+    return video, audio
+
+
+class RestorationTests(unittest.TestCase):
+    def test_temporal_cleanup_protects_moving_edges_and_hard_cuts(self):
+        center = np.full((32, 32, 3), 50, dtype=np.uint8)
+        neighbor = np.full_like(center, 55)
+        neighbor[12:16, 12:16] = 210
+        cut = np.full_like(center, 255)
+        output = temporal_cleanup(center, (neighbor, cut), 1.0)
+        self.assertGreater(output[0, 0, 0], 50)
+        np.testing.assert_array_equal(output[10:18, 10:18], center[10:18, 10:18])
+
+    def test_display_aspect_and_even_dimensions(self):
+        self.assertEqual(compute_target_dimensions(852, 480, 4, 1080), (1916, 1080))
+        self.assertEqual(compute_target_dimensions(720, 480, 1, 1080, Fraction(8, 9)), (1440, 1080))
+        self.assertEqual(compute_target_dimensions(15, 9, 1, 0), (16, 10))
+
+    def test_focus_correction_sharpens_an_edge_and_preserves_its_range(self):
+        reference = np.full((32, 64, 3), 35, dtype=np.uint8)
+        reference[:, 32:] = 220
+        blurred = cv2.GaussianBlur(reference, (0, 0), 0.9)
+        result = deconvolve_luminance(blurred, 0.9)
+        self.assertGreaterEqual(result.min(), reference.min())
+        self.assertLessEqual(result.max(), reference.max())
+        self.assertLess(
+            np.abs(result.astype(float) - reference).mean(),
+            np.abs(blurred.astype(float) - reference).mean(),
+        )
+
+    def test_portrait_blur_preserves_subject_and_does_not_bleed_its_color(self):
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        frame[:, ::2, 2] = 255
+        frame[:, 24:40] = [255, 0, 0]
+        alpha = np.zeros(frame.shape[:2], dtype=np.float32)
+        alpha[:, 24:40] = 1
+        output = blur_background(frame, alpha, 10)
+        np.testing.assert_array_equal(output[:, 24:40], frame[:, 24:40])
+        np.testing.assert_array_equal(output[:, :24, 0], 0)
+        self.assertLess(output[:, :14, 2].std(), frame[:, :14, 2].std())
+
+    def test_defocus_gate_distinguishes_soft_and_sharp_edges(self):
+        sharp = np.full((96, 128, 3), 0.14, dtype=np.float32)
+        sharp[:, 64:] = 0.82
+        defocused = cv2.GaussianBlur(sharp, (0, 0), 7)
+        mixed = np.concatenate((sharp, defocused), axis=1)
+        mask = estimate_defocus(mixed)
+        self.assertLess(float(mask[24:72, 58:70].mean()), 0.2)
+        self.assertGreater(float(mask[24:72, 186:198].mean()), 0.7)
+
+    def test_portrait_blur_respects_the_defocus_gate(self):
+        frame = np.zeros((48, 64, 3), dtype=np.uint8)
+        frame[:, ::2, :] = 255
+        gate = np.ones(frame.shape[:2], dtype=np.float32)
+        gate[:, 32:] = 0
+        output = blur_background(frame, np.zeros_like(gate), 7, gate)
+        np.testing.assert_array_equal(output[:, 32:], frame[:, 32:])
+        self.assertLess(output[:, :26].std(), frame[:, :26].std())
+
+    def test_flame_gate_protects_warm_light_outside_the_subject(self):
+        image = np.full((64, 96, 3), (0.10, 0.25, 0.55), dtype=np.float32)
+        image[:, :40] = (0.98, 0.53, 0.08)
+        subject = np.zeros(image.shape[:2], dtype=np.float32)
+        subject[:, 12:26] = 1
+        flames, protect = estimate_flames(image, subject)
+        self.assertGreater(float(flames[32, 33]), 0.75)
+        self.assertLess(float(flames[32, 19]), 0.05)
+        self.assertGreater(float(protect[32, 42]), 0.30)
+        self.assertEqual(float(protect[32, 80]), 0)
+
+    def test_portrait_graphic_mask_isolates_the_strokes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "overlay.mp4")
+            with av.open(str(source), "w") as clip:
+                video = clip.add_stream("libx264", rate=20)
+                video.width, video.height, video.pix_fmt = 96, 64, "yuv420p"
+                video.options = {"crf": "0", "preset": "ultrafast"}
+                for i in range(12):
+                    rgb = np.full((64, 96, 3), 28 + 4 * i, dtype=np.uint8)
+                    rgb[24:42, 32:36] = 224
+                    rgb[30:34, 27:41] = 224
+                    frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                    frame.pts = i
+                    for packet in video.encode(frame):
+                        clip.mux(packet)
+                for packet in video.encode():
+                    clip.mux(packet)
+            matte = read_graphic_mask(source, Fraction(0), Fraction(3, 5), [[12, 12, 50, 44]])
+            self.assertIsNotNone(matte)
+            self.assertGreater(matte[31, 34], 0.95)
+            self.assertLess(matte[18, 18], 0.01)
+
+    @torch.inference_mode()
+    def test_striped_reconstruction_matches_full_reconstruction(self):
+        model = _BasicVSR().eval()
+        random = torch.Generator().manual_seed(17)
+        frame = torch.rand((1, 3, 15, 13), generator=random)
+        forward = torch.rand((1, 64, 15, 13), generator=random)
+        backward = torch.rand((1, 64, 15, 13), generator=random)
+        expected = model._reconstruct(frame, forward, backward)
+        model.reconstruction_rows = 4
+        actual = model._reconstruct_frame(frame, forward, backward)
+        torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+    def test_cinematic_finish_preserves_neutral_black_and_white(self):
+        gradient = np.repeat(np.arange(256, dtype=np.uint8)[None, :, None], 3, axis=2)
+        gradient = np.repeat(gradient, 32, axis=0)
+        processor = FramePostprocessor(1, 256, 32, grain_strength=0, cinematic=True)
+        result = processor.render(gradient)
+        np.testing.assert_array_equal(result[:, 0], 0)
+        np.testing.assert_array_equal(result[:, -1], 255)
+        np.testing.assert_array_equal(result[:, :, 0], result[:, :, 1])
+        self.assertGreater(result[16, 128, 0], gradient[16, 128, 0])
+
+    def test_cinematic_merge_rejects_edges_with_no_source_detail(self):
+        source = np.full((32, 32, 3), 0.5, dtype=np.float32)
+        checker = np.indices(source.shape[:2]).sum(axis=0) % 2
+        prediction = source + (0.3 * (checker - 0.5)).astype(np.float32)[:, :, None]
+        result = merge_cinematic_detail(source, prediction, 1)
+        np.testing.assert_allclose(result, source, atol=0.002)
+
+    def test_temporal_windows_keep_context_within_a_shot(self):
+        windows_seen = []
+
+        def process(frames, keep):
+            windows_seen.append(([int(frame[0, 0, 0]) for frame in frames], list(keep)))
+            return [frames[i] for i in keep]
+
+        processor = TemporalWindows(process, window=3, context=1)
+        levels = [0, 1, 2, 3, 4, 220, 221, 222, 223]
+        results = []
+        for i, level in enumerate(levels):
+            image = np.full((16, 16, 3), level, dtype=np.uint8)
+            results.extend(processor.push(image, Fraction(i, 30)))
+        results.extend(processor.finish())
+        self.assertEqual([int(frame[0, 0, 0]) for frame, _ in results], levels)
+        self.assertEqual([pts for _, pts in results], [Fraction(i, 30) for i in range(len(levels))])
+        self.assertEqual(windows_seen, [
+            ([0, 1, 2, 3], [0, 1, 2]),
+            ([2, 3, 4], [1, 2]),
+            ([220, 221, 222, 223], [0, 1, 2]),
+            ([222, 223], [1]),
+        ])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is needed to generate the fixture")
+    def test_variable_video_timing_and_audio_survive_render(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "source.mp4")
+            output = Path(directory, "restored.mp4")
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi",
+                "-i", "testsrc2=size=64x48:rate=25:duration=0.8",
+                "-itsoffset", "0.04", "-f", "lavfi",
+                "-i", "sine=frequency=1000:sample_rate=48000:duration=0.8",
+                "-vf", r"select=not(between(n\,3\,5))", "-fps_mode", "vfr",
+                "-c:v", "libx264", "-c:a", "aac", str(source),
+            ], check=True)
+
+            source_video, source_audio = media_timeline(source)
+            for temporal_model in (False, True):
+                with self.subTest(temporal_model=temporal_model):
+                    def make_windows(width, height):
+                        return TemporalWindows(lambda frames, keep: [frames[i] for i in keep], 4, 2)
+
+                    frame_count = render_video(
+                        source, output, None if temporal_model else lambda width, height: lambda frame: frame,
+                        scale=1, target_height=0, start=Fraction(0), duration=None,
+                        temporal=0, crf=17, preset="ultrafast", overwrite=True,
+                        make_windows=make_windows if temporal_model else None,
+                    )
+                    output_video, output_audio = media_timeline(output)
+                    self.assertEqual(frame_count, 17)
+                    self.assertEqual(output_video, source_video)
+                    self.assertEqual(output_audio, source_audio)

@@ -1,0 +1,6 @@
+# Install CUDA PyTorch first via:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+spandrel
+opencv-python
+numpy
+av>=16.1,<17

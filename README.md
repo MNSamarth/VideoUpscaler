@@ -1,0 +1,98 @@
+# Video Upscaler
+
+Restore progressive SDR footage locally. The default uses NomosUni SPAN for compression cleanup and blends it with a Lanczos resize of the source at 1080p. Temporal cleanup uses adjacent frames in still areas and backs off near motion and cuts. A fixed shadow curve lifts dim areas without per-frame exposure changes. The default adds no grain and keeps the original frame cadence.
+
+## Run on Windows
+
+Source footage, rendered previews, and model weights are local files. Place your own footage in the workspace and put the models for your chosen mode in the `models` directory.
+
+From this directory, with the project's existing virtual environment and local model weights:
+
+```powershell
+# Render five seconds of the original for a quick quality check.
+.venv/Scripts/python.exe upscale_clip.py test.mov preview.mp4 --start 10.04 --duration 5
+
+# Restore the whole clip.
+.venv/Scripts/python.exe upscale_clip.py test.mov test_restored.mp4
+```
+
+For a new environment, install CUDA PyTorch as described in [requirements.txt](requirements.txt), then install the remaining dependencies with `python -m pip install -r requirements.txt`. The default weights are `models/4xNomosUni_span_multijpg.safetensors`. Use `--no-model` if you want to run without weights or a GPU.
+
+## Multi-frame remaster
+
+Use `--remaster` for footage with visible compression, soft moving edges, or unstable detail. RealBasicVSR estimates motion between nearby frames, aligns their features, and reconstructs an enlarged frame. This mode uses OpenMMLab's checkpoint trained without an adversarial loss. It keeps shadow lift, sharpening, and grain at zero by default. Use the preview to check faces and fast motion before starting a long render.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test.mov remaster_preview.mp4 --remaster --start 11.5 --duration 2 --crf 15
+```
+
+The model looks for [OpenMMLab's non-adversarial checkpoint](https://download.openmmlab.com/mmediting/restorers/real_basicvsr/realbasicvsr_wogan_c64b20_2x30x8_lr1e-4_300k_reds_20211027-0e2ff207.pth) at `models/RealBasicVSR-nogan.pth`. Its SHA-256 is `0E2FF2070A160BF19B26C194F82A0EE2CA8C6C4395A2BF927C768DE048F156C1`. The inference code uses PyTorch and the [OpenMMLab Apache 2.0 license](pipeline/LICENSE.openmmlab).
+
+- `--window 8` sets how many frames are emitted before moving to the next overlapping window. A longer window reduces repeated context work and uses more memory.
+- `--ai-strength 0.75` blends the model with a conventional resize. This can retain more texture in clean footage.
+- `--tile 384` caps the size of a source region when VRAM is tight. The remaster selects tiles automatically for larger sources and retries with smaller tiles on CUDA memory errors.
+- Reconstruction uses overlapping strips for the local 4x layers. Larger frames move saved backward features to system RAM to leave room for the active GPU computation.
+
+The review clips use the original display aspect ratio and frame timing. Motion alignment can reduce compression artifacts and fine detail can still soften, particularly in dark faces and backgrounds. Results depend on the quality of the source master.
+
+## Cinematic finish
+
+`--finish cinematic` applies a fixed SDR tone curve and local contrast through the midtones. The curve keeps deep shadows and rolls off clarity near peak white. With a restoration model, the finish only strengthens texture where the model and source edges agree. It also limits broad luminance and chroma changes from the model to protect features such as skin tone and specular highlights. The same tone curve applies throughout the shot.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test2.mp4 cinematic_preview.mp4 --remaster --finish cinematic --start 15.6 --duration 1.5 --target-height 1440 --crf 13 --preset slow
+```
+
+Omit `--finish cinematic` to use the original tonal balance. Pair it with `--no-model` for a fast grade audition. On a wide 1914 × 784 source the 1440p-height export is 3516 × 1440. For large sources, overlapping spatial tiles are feathered together before the final resize.
+
+## Faithful focus correction and method checks
+
+For footage at roughly HD width with mild focus softness, start with native-resolution focus correction. It reverses part of an assumed camera blur, limits overshoot to the local source range, and preserves source chroma. The input and focus width determine the amount of sharpening.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test2.mp4 focus_preview.mp4 --deconvolve 1.15 --start 15.6 --duration 1.5 --target-height 1440 --crf 13
+.venv/Scripts/python.exe benchmark_restoration.py test2.mp4 --start 15.9 --crop 790 162 384 320 --frames 10 --include-temporal
+```
+
+The benchmark adds known motion blur, focus blur, or downscaling and AVC compression to a source crop. It compares each recovery to those source frames. PSNR measures luma accuracy and edge RMSE measures gradient error. These controlled tests identify likely failure modes. Inspect the production shot before selecting a method.
+
+The benchmark uses the [NAFNet GoPro width-32 weights](https://drive.google.com/file/d/1Fr2QadtDCEXg6iwWX8OzeZLbHOx2t5Bj/view) in `models/NAFNet-GoPro-width32.pth`. SHA-256: `19394E6155D12EF6371D1D57496F87F0EC88F92BDFFA27C0792690722D5D1A5C`. The [NAFNet implementation](https://github.com/megvii-research/NAFNet) serves as a motion-deblur comparison. It added false cheek contours on the supplied film excerpt, so native focus correction is the better fit for that shot.
+
+On a 10-frame `test2.mp4` crop with known focus blur, focus correction at 1.15 improved luma PSNR from 47.28 to 48.90 dB. On the half-size AVC test, Lanczos scored 38.14 dB and RealBasicVSR scored 31.57 dB. The severity and type of degradation matter more than which method has the highest advertised upscaling factor.
+
+On the GTX 1660 Ti, the same three 480p RealBasicVSR outputs peaked at 2,724 MiB allocated with full-frame reconstruction and 756 MiB with strips. Their measured average pixel difference was 0.00000 at 8-bit scale. A separate three-input-frame native `test2` test fit in 1,633 MiB without spatial tiles. Peak memory varies with dimensions and window length.
+
+## Portrait finish
+
+Portrait mode uses a recurrent human matte to keep the subject in focus. It applies bounded sharpening to the subject and measures the source's local edge spread to limit added circular-aperture blur to background areas with evidence of existing softness. Sharp background edges and bright flame regions are protected. It preserves the source size by default and supports previewing individual shots.
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 portrait_preview.mp4 --portrait --finish cinematic --bokeh 30 --detail 0.52 --start 6.2 --duration 2.7 --crf 14 --protect-box 46 354 232 69 --protect-box 1728 14 184 72
+```
+
+`--bokeh` controls the blur radius in source pixels. `--detail` controls the amount of subject sharpening. Repeat `--protect-box X Y WIDTH HEIGHT` to protect persistent light graphics such as logos. The optional cinematic finish applies modest midtone contrast and limits its clarity adjustment to the subject. Use `--finish original` for the original tonal balance.
+
+For a shot with fire, `--flame-detail 0.90` adds local contrast and a highlight-protected midtone lift to the recorded flame. The mask uses warm bright regions outside the subject, so use the control for shots that contain fire. Preview a section with the crowd and flames using:
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 selective_preview.mp4 --portrait --finish cinematic --bokeh 30 --detail 0.52 --flame-detail 0.90 --start 6.2 --duration 5.6 --crf 14 --protect-box 46 354 232 69 --protect-box 1728 14 184 72
+```
+
+Download the official [RVM MobileNetV3 TorchScript model](https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.torchscript) to `models/rvm_mobilenetv3_fp32.torchscript`. Its SHA-256 is `F01E0C9338B9A6A31B881EA6D4360D70C1E549701B3792E14C9ED88D6196C5A1`. The model comes from the upstream [Robust Video Matting project](https://github.com/PeterL1n/RobustVideoMatting).
+
+| Control | Effect |
+| --- | --- |
+| `--ai-strength 0.35` | Keep more of the original texture. The default is 0.55. |
+| `--no-model` | Use source-based temporal cleanup, lighting, detail, and resizing. |
+| `--shadow-lift 0.05` | Lift dim areas a little more. Use 0 for the original shadow curve or a negative value to darken. |
+| `--detail -0.15` | Slightly soften hard edges. The default is 0.15, with capped luma sharpening. |
+| `--temporal 0` | Disable the three-frame still-area cleanup. |
+| `--target-height 720` | Choose a smaller output for very soft footage. |
+| `--model models/4xNomos8kSC.pth --fp32` | Try the sharper RRDB model at a higher render cost. |
+| `--overwrite` | Replace an existing output after the render completes. |
+
+Output is H.264 with square pixels and even dimensions. Audio keeps its original compressed packets. Use an MKV output if the input audio codec requires a more flexible container. Preview audio boundaries are rounded to whole packets. Frames with valid, unique source timestamps keep their timing to the output container's precision. Duplicate timestamps are nudged forward by one encoder tick.
+
+Use the preview command before a long render. The source determines how much real texture can be recovered. Strong motion blur, clipped highlights, and heavily compressed faces can remain soft even at 1080p.
+
+Run the regression checks with `.venv/Scripts/python.exe -m unittest discover -s tests`. The timing test generates a small fixture with FFmpeg.
