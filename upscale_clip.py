@@ -21,6 +21,9 @@ from pipeline.timed_video import render_video
 DEFAULT_MODEL = Path(__file__).resolve().parent / "models" / "4xNomosUni_span_multijpg.safetensors"
 REMASTER_WEIGHTS = DEFAULT_MODEL.with_name("RealBasicVSR-nogan.pth")
 PORTRAIT_WEIGHTS = DEFAULT_MODEL.with_name("rvm_mobilenetv3_fp32.torchscript")
+ANIMATION_WEIGHTS = DEFAULT_MODEL.with_name("realesr-animevideov3.pth")
+LIVE_ACTION_WEIGHTS = DEFAULT_MODEL.with_name("realesr-general-x4v3.pth")
+LIVE_ACTION_WEAK_DENOISE = DEFAULT_MODEL.with_name("realesr-general-wdn-x4v3.pth")
 X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium",
                 "slow", "slower", "veryslow", "placebo")
 
@@ -37,6 +40,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Sharpen the human subject gently and add lens blur to the background")
     models.add_argument("--deconvolve", metavar="SIGMA", type=float,
                         help="Correct mild focus blur at the source resolution with an assumed blur width in pixels")
+    models.add_argument("--enhance", choices=("animation", "live-action", "hd-detail"),
+                        help="Clean animation lines, restore compressed live action, or refine recorded HD detail")
+    parser.add_argument("--denoise-strength", type=float,
+                        help="Live-action model denoising, from 0 (weak) to 1 (strong), default 0.25")
     parser.add_argument("--window", type=int, default=8, help="Frames emitted per RealBasicVSR window (default: 8)")
     parser.add_argument("--bokeh", type=int, help="Portrait background blur radius in source pixels (default: 28)")
     parser.add_argument("--flame-detail", type=float, default=0,
@@ -48,8 +55,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Use the source tonal balance or a modern SDR grade with texture protection")
     parser.add_argument("--tile", type=int, help="Inference tile size in source pixels (default: 384, automatic in remaster mode)")
     parser.add_argument("--tile-pad", type=int, help="Inference context per tile edge (default: 24, or 32 in remaster mode)")
-    parser.add_argument("--target-height", type=int, help="Output height, 0 for native scale (default: 1080, or 0 with --portrait)")
-    parser.add_argument("--ai-strength", type=float, help="Model contribution, 0 to 1 (default: 0.55, or 1 in remaster mode)")
+    parser.add_argument("--target-height", type=int,
+                        help="Output height, 0 for native scale (default: 1080, or 0 with portrait or HD detail)")
+    parser.add_argument("--ai-strength", type=float,
+                        help="Model contribution, 0 to 1 (default: 0.55, 0.75 for live action, 1 for animation or remaster)")
     parser.add_argument("--temporal", type=float, help="Still-area cleanup, 0 to 1, for the single-frame and source-only modes (default: 0.6)")
     parser.add_argument("--shadow-lift", type=float, help="Peak SDR shadow adjustment, -0.10 to 0.10 (default: 0.035, or 0 in remaster mode)")
     parser.add_argument("--detail", type=float, help="Soften or sharpen luma, -1 to 1 (default: 0.15, or 0 in remaster mode)")
@@ -63,6 +72,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fp32", action="store_true", help="Force full precision for model inference")
     parser.add_argument("--overwrite", action="store_true", help="Replace an existing output after successful rendering")
     args = parser.parse_args(argv)
+    if args.denoise_strength is not None and args.enhance != "live-action":
+        parser.error("--denoise-strength requires --enhance live-action")
+    if args.enhance == "live-action":
+        if args.denoise_strength is None:
+            args.denoise_strength = 0.25
+        if not 0 <= args.denoise_strength <= 1:
+            parser.error("--denoise-strength must be in [0, 1]")
+        args.model = LIVE_ACTION_WEIGHTS
+        if args.ai_strength is None:
+            args.ai_strength = 0.75
+    elif args.enhance == "animation":
+        args.model = ANIMATION_WEIGHTS
+        if args.ai_strength is None:
+            args.ai_strength = 1.0
+    elif args.enhance == "hd-detail" and args.detail is None:
+        args.detail = 0.9
     if args.remaster and args.temporal is not None:
         parser.error("--remaster uses motion-aligned temporal processing. Omit --temporal.")
     if not 1 <= args.window <= 32:
@@ -82,17 +107,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if not 0 <= args.bokeh <= 64:
         parser.error("--bokeh must be in [0, 64] source pixels")
     if args.target_height is None:
-        args.target_height = 0 if args.portrait else 1080
+        args.target_height = 0 if args.portrait or args.enhance == "hd-detail" else 1080
     if args.portrait and args.detail is None:
         args.detail = 0.45
+    neutral_finish = (
+        args.finish == "cinematic" or args.deconvolve is not None or args.portrait or args.enhance is not None
+    )
     for name, standard, remaster in (
         ("tile", 384, 0), ("tile_pad", 24, 32), ("ai_strength", 0.55, 1.0),
         ("temporal", 0.6, 0.0), ("shadow_lift", 0.035, 0.0), ("detail", 0.15, 0.0),
     ):
         if getattr(args, name) is None:
-            neutral = (args.finish == "cinematic" or args.deconvolve is not None or args.portrait) and name in {
-                "temporal", "shadow_lift", "detail"
-            }
+            neutral = neutral_finish and name in {"temporal", "shadow_lift", "detail"}
             setattr(args, name, remaster if args.remaster or neutral else standard)
 
     for name, minimum, maximum in (
@@ -131,10 +157,12 @@ def main(argv: list[str] | None = None) -> int:
                                         args.finish == "cinematic", graphics, args.flame_detail)
         elif args.remaster and args.ai_strength > 0:
             video_restorer = VideoRestorer(REMASTER_WEIGHTS, args.device, args.fp32, args.tile, args.tile_pad)
-        elif not args.no_model and args.deconvolve is None and args.ai_strength > 0:
+        elif not args.no_model and args.deconvolve is None and args.enhance != "hd-detail" and args.ai_strength > 0:
             restorer = TiledRestorer(
                 model_path=args.model, device=args.device, fp16=not args.fp32,
                 tile_size=args.tile, tile_pad=args.tile_pad,
+                weak_denoise_path=LIVE_ACTION_WEAK_DENOISE if args.enhance == "live-action" else None,
+                denoise_strength=args.denoise_strength if args.enhance == "live-action" else 1.0,
             )
         active_model = video_restorer or restorer
         scale = active_model.scale if active_model else 1
@@ -144,9 +172,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Model: RealBasicVSR, {video_restorer.device}, window={args.window}", flush=True)
         elif restorer:
             precision = "FP16" if restorer.use_fp16 else "FP32"
-            print(f"Model: {args.model.name}, {restorer.device}, {precision}", flush=True)
+            denoise = f", denoise={args.denoise_strength:g}" if args.denoise_strength is not None else ""
+            print(f"Model: {args.model.name}, {restorer.device}, {precision}{denoise}", flush=True)
         elif args.deconvolve is not None:
             print(f"Mode: source-resolution focus correction, sigma={args.deconvolve:g}", flush=True)
+        elif args.enhance == "hd-detail":
+            print(f"Mode: HD detail, strength={args.detail:g}", flush=True)
         else:
             print("Mode: source-based restoration", flush=True)
 
@@ -158,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
                 scale, width, height, ai_strength=args.ai_strength, grain_strength=args.grain,
                 seed=args.seed, shadow_lift=args.shadow_lift, detail=0 if portrait else args.detail,
                 cinematic=args.finish == "cinematic" and not portrait,
+                multiscale_detail=args.enhance == "hd-detail",
             )
             print(f"Rendering {width}x{height}: {destination.name}", flush=True)
             return postprocess

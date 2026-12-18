@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 import av
 import cv2
@@ -14,10 +15,14 @@ import torch
 
 from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import blur_background, estimate_defocus, estimate_flames, read_graphic_mask
-from pipeline.postprocess import FramePostprocessor, compute_target_dimensions, merge_cinematic_detail, temporal_cleanup
+from pipeline.postprocess import (
+    FramePostprocessor, compute_target_dimensions, merge_cinematic_detail,
+    multiscale_luma_correction, temporal_cleanup,
+)
 from pipeline.realbasicvsr import _BasicVSR
 from pipeline.temporal_windows import TemporalWindows
 from pipeline.timed_video import render_video
+from upscale_clip import ANIMATION_WEIGHTS, DEFAULT_MODEL, LIVE_ACTION_WEIGHTS, parse_args
 
 
 def media_timeline(path):
@@ -30,6 +35,35 @@ def media_timeline(path):
 
 
 class RestorationTests(unittest.TestCase):
+    def test_definition_profiles_use_separate_models_and_skip_extra_processing(self):
+        animation = parse_args(["input.mp4", "--enhance", "animation"])
+        live_action = parse_args(["input.mp4", "--enhance", "live-action"])
+        hd_detail = parse_args(["input.mp4", "--enhance", "hd-detail"])
+        standard = parse_args(["input.mp4"])
+        self.assertEqual((animation.model, animation.ai_strength), (ANIMATION_WEIGHTS, 1.0))
+        self.assertEqual((live_action.model, live_action.denoise_strength), (LIVE_ACTION_WEIGHTS, 0.25))
+        for profile in (animation, live_action):
+            self.assertEqual((profile.temporal, profile.shadow_lift, profile.detail, profile.grain), (0, 0, 0, 0))
+        self.assertEqual((hd_detail.target_height, hd_detail.temporal, hd_detail.shadow_lift, hd_detail.detail),
+                         (0, 0, 0, 0.9))
+        self.assertEqual((standard.model, standard.temporal), (DEFAULT_MODEL, 0.6))
+
+    def test_denoise_strength_requires_live_action_and_a_unit_interval(self):
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            parse_args(["input.mp4", "--enhance", "animation", "--denoise-strength", "0.5"])
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            parse_args(["input.mp4", "--enhance", "live-action", "--denoise-strength", "1.5"])
+
+    def test_multiscale_detail_strengthens_existing_edge_within_source_range(self):
+        luma = np.full((24, 64), 0.25, dtype=np.float32)
+        luma[:, 32:] = 0.65
+        soft = cv2.GaussianBlur(luma, (0, 0), 1.1)
+        detailed = soft + multiscale_luma_correction(soft, 0.9)
+        self.assertGreater(detailed[12, 32] - detailed[12, 31], soft[12, 32] - soft[12, 31])
+        self.assertGreaterEqual(detailed.min(), soft.min())
+        self.assertLessEqual(detailed.max(), soft.max())
+        np.testing.assert_array_equal(detailed[:, :20], soft[:, :20])
+
     def test_temporal_cleanup_protects_moving_edges_and_hard_cuts(self):
         center = np.full((32, 32, 3), 50, dtype=np.uint8)
         neighbor = np.full_like(center, 55)

@@ -21,10 +21,15 @@ class TiledRestorer:
         fp16: bool = True,
         tile_size: int = 384,
         tile_pad: int = 16,
+        *,
+        weak_denoise_path: str | Path | None = None,
+        denoise_strength: float = 1.0,
     ) -> None:
         self.model_path = Path(model_path)
-        if not self.model_path.is_file():
-            raise FileNotFoundError(f"Model weights not found: {self.model_path}")
+        self.weak_denoise_path = Path(weak_denoise_path) if weak_denoise_path is not None else None
+        self.denoise_strength = denoise_strength
+        if not 0 <= denoise_strength <= 1 or (self.weak_denoise_path is None and denoise_strength != 1):
+            raise ValueError("Denoise strength must be in [0, 1] and requires paired weights when below 1")
 
         if device == "auto":
             self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -43,7 +48,18 @@ class TiledRestorer:
         self.model = self._prepare_model(descriptor.model)
 
     def _load_descriptor(self) -> spandrel.ImageModelDescriptor:
-        descriptor = spandrel.ModelLoader(device="cpu").load_from_file(self.model_path)
+        loader = spandrel.ModelLoader(device="cpu")
+        if self.weak_denoise_path is None or self.denoise_strength == 1:
+            descriptor = loader.load_from_file(self.model_path)
+        elif self.denoise_strength == 0:
+            descriptor = loader.load_from_file(self.weak_denoise_path)
+        else:
+            strong = loader.load_state_dict_from_file(self.model_path)
+            weak = loader.load_state_dict_from_file(self.weak_denoise_path)
+            if strong.keys() != weak.keys() or any(weak[key].shape != value.shape for key, value in strong.items()):
+                raise ValueError("Denoise checkpoints must have matching layers")
+            weights = {key: torch.lerp(weak[key], value, self.denoise_strength) for key, value in strong.items()}
+            descriptor = loader.load_from_state_dict(weights)
         if not isinstance(descriptor, spandrel.ImageModelDescriptor):
             raise ValueError(f"{self.model_path.name} is not an RGB image restoration model")
         if descriptor.input_channels != 3 or descriptor.output_channels != 3:

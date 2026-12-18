@@ -10,6 +10,7 @@ import torch
 
 
 _REC709_LUMA = np.array([[0.2126, 0.7152, 0.0722]], dtype=np.float32)
+_DETAIL_NEIGHBORHOOD = np.ones((5, 5), dtype=np.uint8)
 _DISPLAY_CURVE = np.interp(
     np.linspace(0, 1, 4096),
     [0, 0.025, 0.07, 0.15, 0.28, 0.46, 0.68, 0.86, 1],
@@ -55,6 +56,20 @@ def cinematic_finish(image: np.ndarray, clarity_mask: np.ndarray | None = None) 
     brightest = cv2.max(cv2.max(red, green), blue)
     gain = np.minimum(graded / np.maximum(luma, 1e-6), 1 / np.maximum(brightest, 1e-6))
     return np.clip(image * gain[:, :, None], 0, 1)
+
+
+def multiscale_luma_correction(luma: np.ndarray, strength: float) -> np.ndarray:
+    """Boost existing fine edges and local texture while bounding overshoot."""
+    fine_base = cv2.GaussianBlur(luma, (0, 0), sigmaX=0.95)
+    fine = luma - fine_base
+    mids = fine_base - cv2.GaussianBlur(fine_base, (0, 0), sigmaX=2.6)
+    structure = cv2.blur(np.abs(mids), (5, 5))
+    confidence = np.clip((structure - 0.0025) / 0.011, 0, 1)
+    fine = np.copysign(np.clip(np.abs(fine) - 0.003, 0, 0.045), fine)
+    delta = strength * confidence * (0.92 * fine + 0.62 * np.clip(mids, -0.046, 0.046))
+    low = cv2.erode(luma, _DETAIL_NEIGHBORHOOD) - luma
+    high = cv2.dilate(luma, _DETAIL_NEIGHBORHOOD) - luma
+    return np.clip(delta, low, high)
 
 
 def compute_target_dimensions(
@@ -111,6 +126,7 @@ class FramePostprocessor:
         shadow_lift: float = 0.0,
         detail: float = 0.0,
         cinematic: bool = False,
+        multiscale_detail: bool = False,
     ) -> None:
         if not 0 <= ai_strength <= 1:
             raise ValueError("ai_strength must be in [0, 1]")
@@ -126,6 +142,7 @@ class FramePostprocessor:
         self.shadow_lift = shadow_lift
         self.detail = detail
         self.cinematic = cinematic
+        self.multiscale_detail = multiscale_detail
         self.rng = np.random.default_rng(seed)
 
     def _resize(self, rgb: np.ndarray, upscale_method: int) -> np.ndarray:
@@ -163,7 +180,9 @@ class FramePostprocessor:
             luma = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
             # The curve peaks in the shadows and anchors black and white.
             adjustment = (9.48 * self.shadow_lift) * luma * (1 - luma) ** 3
-            if self.detail:
+            if self.detail and self.multiscale_detail:
+                adjustment += multiscale_luma_correction(luma, self.detail)
+            elif self.detail:
                 low_pass = cv2.GaussianBlur(luma, (0, 0), sigmaX=1.15)
                 band = luma - low_pass
                 magnitude = np.clip(np.abs(band) - 1.5 / 255, 0, 8 / 255)

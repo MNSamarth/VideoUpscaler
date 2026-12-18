@@ -18,6 +18,34 @@ From this directory, with the project's existing virtual environment and local m
 
 For a new environment, install CUDA PyTorch as described in [requirements.txt](requirements.txt), then install the remaining dependencies with `python -m pip install -r requirements.txt`. The default weights are `models/4xNomosUni_span_multijpg.safetensors`. Use `--no-model` if you want to run without weights or a GPU.
 
+## Clearer definition by source type
+
+Choose a profile based on the source. The profiles default to the original tonal balance and frame cadence. They leave still-area averaging and grain off so you can evaluate detail directly.
+
+| Profile | Use it for | Processing |
+| --- | --- | --- |
+| `--enhance animation` | Low-resolution cartoons with ragged contours or noisy fills | Real-ESRGAN AnimeVideo v3 reconstructs linework at 4× before resizing to the requested height. |
+| `--enhance live-action` | Older or visibly compressed live action | Real-ESRGAN General v3 cleans compression. The result is blended with a conventional resize to retain some original texture. |
+| `--enhance hd-detail` | HD footage with real texture that needs better definition | Two luma frequency bands strengthen existing detail within the local source range. This mode uses no model and keeps native dimensions by default. |
+
+```powershell
+.venv/Scripts/python.exe upscale_clip.py cartoon.mp4 cartoon_preview.mp4 --enhance animation --target-height 720 --start 1 --duration 3
+.venv/Scripts/python.exe upscale_clip.py bench_5s.mp4 skating_preview.mp4 --enhance live-action --start 1.2 --duration 2
+.venv/Scripts/python.exe upscale_clip.py test3.mp4 hd_detail_preview.mp4 --enhance hd-detail --start 6.3 --duration 2.7
+```
+
+For live action, `--denoise-strength 0.25` interpolates the official weak and strong denoise checkpoints, as in [upstream Real-ESRGAN inference](https://github.com/xinntao/Real-ESRGAN/blob/master/inference_realesrgan.py). Use 0 for the weak checkpoint or 1 for the strong checkpoint. `--ai-strength` separately controls how much of the rendered model output to blend in. For HD detail, use `--detail` to control the luma boost. Its default is 0.9.
+
+Download the required checkpoints to `models` using these filenames. Both general checkpoints are needed for denoise strengths between 0 and 1.
+
+| Checkpoint | SHA-256 |
+| --- | --- |
+| [realesr-animevideov3.pth](https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth) | `B8A8376811077954D82CA3FCF476F1AC3DA3E8A68A4F4D71363008000A18B75D` |
+| [realesr-general-x4v3.pth](https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth) | `8DC7EDB9AC80CCDC30C3A5DCA6616509367F05FBC184AD95B731F05BECE96292` |
+| [realesr-general-wdn-x4v3.pth](https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth) | `1641F8C4464B9F097C9FDDA5589273713F67CF59F3D909E0BD688F0CEE269DCA` |
+
+In a matched-size comparison, the animation profile cleaned up lettering on BigMP4’s public cartoon sample, and the live-action profile reduced blocking on the 480p skating sample. The live-action model softened some of the recorded skin texture on the HD close-up, so the HD detail profile is a better fit for that shot. On the test GTX 1660 Ti, the model previews used the existing automatic FP32 fallback. Use `--fp32` to start there directly if half precision overflows on your system.
+
 ## Multi-frame remaster
 
 Use `--remaster` for footage with visible compression, soft moving edges, or unstable detail. RealBasicVSR estimates motion between nearby frames, aligns their features, and reconstructs an enlarged frame. This mode uses OpenMMLab's checkpoint trained without an adversarial loss. It keeps shadow lift, sharpening, and grain at zero by default. Use the preview to check faces and fast motion before starting a long render.
