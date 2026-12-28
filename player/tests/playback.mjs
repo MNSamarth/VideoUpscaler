@@ -60,6 +60,10 @@ try {
   assert.equal(themeTokens.cardinal, '#9e1b32');
   assert.equal(themeTokens.gold, '#d4af37');
 
+  // Start in Side by side view (default) and verify taskbar view switcher exists.
+  assert.equal(await page.locator('#view-sbs').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#view-split').getAttribute('aria-pressed'), 'false');
+
   await page.waitForFunction(() => document.querySelectorAll('#media-list .media-item').length > 0, undefined, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelectorAll('#media-list .media-thumb img').length > 0, undefined, { timeout: 25000 });
   const thumbCount = await page.locator('#media-list .media-thumb img').count();
@@ -119,18 +123,29 @@ try {
   await page.getByRole('switch', { name: 'Darken lines' }).check();
   await page.getByRole('switch', { name: 'Thin lines' }).check();
   await page.getByRole('switch', { name: 'Compare with original' }).check();
+  if (artifacts) {
+    await mkdir(artifacts, { recursive: true });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: resolve(artifacts, 'view-sbs.png'), fullPage: true });
+  }
+  // Switch to Split cinema view in taskbar to verify split divider overlay and bottom media strip.
+  await page.locator('#view-split').click();
+  assert.equal(await page.locator('#app-layout').getAttribute('data-view'), 'split');
   assert.ok(await page.locator('#split-overlay').isVisible());
+  assert.ok(await page.locator('#media-list').isVisible());
   await page.getByRole('slider', { name: 'Comparison divider' }).fill('62');
   assert.equal(await page.locator('#split').inputValue(), '62');
   if (artifacts) {
-    await mkdir(artifacts, { recursive: true });
-    await page.screenshot({ path: resolve(artifacts, 'player-webgpu-review.png'), fullPage: true });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: resolve(artifacts, 'view-split.png'), fullPage: true });
     await page.locator('#stage').screenshot({ path: resolve(artifacts, 'player-webgpu-split.png') });
   }
   await hudToggle.click();
   assert.equal(await page.locator('#resource-hud').isHidden(), true);
   await hudToggle.click();
   assert.equal(await page.locator('#resource-hud').isHidden(), false);
+  // Switch back to Side by side view with Filters open for remaining controls checks.
+  await page.locator('#view-sbs').click();
   await upscale.uncheck();
   assert.equal(await page.locator('#mode').inputValue(), 'quality');
   assert.equal(await page.locator('#strength').inputValue(), '80');

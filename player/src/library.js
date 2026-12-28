@@ -22,6 +22,7 @@ export function createMediaLibrary({
   countEl,
   folderLabelEl,
   searchEl,
+  quickSelectEl,
   onSelect,
 }) {
   let items = [];
@@ -46,9 +47,31 @@ export function createMediaLibrary({
     return items.filter((item) => item.name.toLowerCase().includes(q));
   }
 
+  function syncQuickSelect() {
+    if (!quickSelectEl) return;
+    quickSelectEl.innerHTML = '';
+    if (items.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No video loaded';
+      quickSelectEl.appendChild(opt);
+      quickSelectEl.disabled = true;
+      return;
+    }
+    quickSelectEl.disabled = false;
+    for (const item of items) {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      opt.textContent = item.name;
+      if (item.id === activeId) opt.selected = true;
+      quickSelectEl.appendChild(opt);
+    }
+  }
+
   function renderList() {
     const visible = getVisibleItems();
-    countEl.textContent = `${visible.length} ${visible.length === 1 ? 'video' : 'videos'}`;
+    if (countEl) countEl.textContent = `${visible.length} ${visible.length === 1 ? 'video' : 'videos'}`;
+    syncQuickSelect();
     listEl.innerHTML = '';
 
     if (visible.length === 0) {
@@ -348,10 +371,17 @@ export function createMediaLibrary({
     return true;
   }
 
-  searchEl.addEventListener('input', () => {
-    searchQuery = searchEl.value.trim();
-    renderList();
-  });
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      searchQuery = searchEl.value.trim();
+      renderList();
+    });
+  }
+  if (quickSelectEl) {
+    quickSelectEl.addEventListener('change', () => {
+      if (quickSelectEl.value) selectById(quickSelectEl.value);
+    });
+  }
 
   return {
     loadFromServer,

@@ -1,8 +1,12 @@
 import './style.css';
 import { createResourceHud } from './hud.js';
 import { createMediaLibrary } from './library.js';
+import { createFilmstripTimeline } from './timeline.js';
 
 const byId = (id) => document.getElementById(id);
+const layout = byId('app-layout');
+const settingsPanel = byId('settings-panel');
+const libraryPanel = byId('library-panel');
 const video = byId('video');
 const canvas = byId('output');
 const stage = byId('stage');
@@ -22,9 +26,11 @@ const split = byId('split');
 const seek = byId('seek');
 const seekTip = byId('seek-tip');
 const play = byId('play');
+const volume = byId('volume');
 const gpuState = byId('gpu-state');
 
 let objectUrl;
+let activeStreamSrc = null;
 let renderer;
 let generation = 0;
 let gpuAvailable = false;
@@ -40,6 +46,9 @@ let lastVideoCallback = -Infinity;
 let lastPaintTime = -1;
 let watchdog;
 let currentModeLabel = 'Original';
+let currentView = 'side-by-side';
+let filtersOpen = true;
+let mediaOpen = true;
 const preferences = [enabled, mode, resolution, strength, denoise, clarity, vivid, darken, thin, compare];
 
 try {
@@ -50,6 +59,8 @@ try {
     if (control instanceof HTMLSelectElement && [...control.options].some((option) => option.value === value)) control.value = value;
     if (control.type === 'range' && typeof value === 'string' && /^\d{1,3}$/.test(value)) control.value = value;
   }
+  const savedView = localStorage.getItem('upscale-view-mode');
+  if (savedView === 'split' || savedView === 'side-by-side') currentView = savedView;
 } catch { /* Original settings are usable even if browser storage is unavailable. */ }
 
 function savePreferences() {
@@ -61,8 +72,16 @@ function savePreferences() {
   } catch { /* Settings remain active for this session. */ }
 }
 
+function setRangeFill(input, value, min = 0, max = 100) {
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
+  input.style.setProperty('--fill', `${pct}%`);
+  return pct;
+}
+
 for (const control of preferences) control.addEventListener('change', savePreferences);
 byId('strength-value').value = `${strength.value}%`;
+setRangeFill(strength, Number(strength.value), 0, 100);
+setRangeFill(volume, Number(volume.value), 0, 1);
 
 const hud = createResourceHud({
   hudEl: byId('resource-hud'),
@@ -81,11 +100,26 @@ const hud = createResourceHud({
   },
 });
 
+const timelineStrip = createFilmstripTimeline({
+  containerEl: byId('timeline-strip'),
+  rulerEl: byId('timeline-ruler'),
+  framesEl: byId('timeline-frames'),
+  playheadEl: byId('timeline-playhead'),
+  playheadLabelEl: byId('playhead-label'),
+  onSeek: (targetTime) => {
+    if (ready) {
+      video.currentTime = targetTime;
+      timeline();
+    }
+  },
+});
+
 const library = createMediaLibrary({
   listEl: byId('media-list'),
   countEl: byId('library-count'),
   folderLabelEl: byId('folder-label'),
   searchEl: byId('library-search'),
+  quickSelectEl: byId('quick-file'),
   onSelect: (item) => loadLibraryItem(item),
 });
 
@@ -93,16 +127,55 @@ function status(message) {
   byId('status').textContent = message;
 }
 
+function applyLayoutState() {
+  layout.dataset.view = currentView;
+  const isSplit = currentView === 'split';
+  byId('view-split').setAttribute('aria-pressed', String(isSplit));
+  byId('view-sbs').setAttribute('aria-pressed', String(!isSplit));
+  byId('rail-compare').classList.toggle('active', !isSplit);
+  byId('rail-compare').setAttribute('aria-pressed', String(!isSplit));
+
+  settingsPanel.hidden = !filtersOpen;
+  layout.classList.toggle('filters-open', isSplit && filtersOpen);
+  layout.classList.toggle('filters-closed', !isSplit && !filtersOpen);
+  byId('toggle-filters').setAttribute('aria-pressed', String(filtersOpen));
+  byId('rail-filters').classList.toggle('active', filtersOpen);
+  byId('rail-filters').setAttribute('aria-pressed', String(filtersOpen));
+
+  libraryPanel.hidden = !mediaOpen;
+  libraryPanel.classList.toggle('expanded', !isSplit && mediaOpen);
+  byId('toggle-media').setAttribute('aria-pressed', String(mediaOpen));
+  byId('rail-media').classList.toggle('active', !isSplit && mediaOpen);
+  byId('rail-media').setAttribute('aria-pressed', String(!isSplit && mediaOpen));
+
+  timelineStrip.setVisible(!isSplit);
+  updateOverlay();
+  sizeOverlay();
+  if (renderer) paint();
+}
+
+function setViewMode(nextView) {
+  if (nextView !== 'split' && nextView !== 'side-by-side') return;
+  currentView = nextView;
+  // In Split view, hide right filter drawer by default for cinema width unless toggled.
+  // In Side-by-side view, show right filter rail and filmstrip timeline by default.
+  filtersOpen = nextView === 'side-by-side';
+  mediaOpen = nextView === 'split';
+  try { localStorage.setItem('upscale-view-mode', nextView); } catch { /* ignore */ }
+  applyLayoutState();
+}
+
 function updateOverlay() {
   const active = Boolean(renderer) && !canvas.hidden;
-  byId('split-overlay').hidden = !(active && compare.checked);
+  const isSplit = currentView === 'split';
+  byId('split-overlay').hidden = !(active && isSplit && compare.checked);
   compare.disabled = !active;
   strength.disabled = !active;
   stage.style.setProperty('--split', `${split.value}%`);
 }
 
 function sizeOverlay() {
-  if (!video.videoHeight) return;
+  if (!video.videoHeight || currentView !== 'split') return;
   const aspect = video.videoWidth / video.videoHeight;
   const width = Math.min(stage.clientWidth, stage.clientHeight * aspect);
   const overlay = byId('split-overlay');
@@ -126,6 +199,7 @@ function stopFilter() {
   lastPaintTime = -1;
   delete canvas.dataset.frameTime;
   byId('output-size').textContent = '—';
+  byId('up-res').textContent = '—';
   byId('gpu-time').textContent = '—';
   byId('vram-budget').textContent = '—';
   byId('processed').textContent = '—';
@@ -142,7 +216,8 @@ function originalAfterError(error) {
 }
 
 const presentation = () => ({
-  split: compare.checked ? Number(split.value) / 100 : 0,
+  // Always show 100% uncropped Upscaled frame in Side-by-side right pane.
+  split: currentView === 'split' && compare.checked ? Number(split.value) / 100 : 0,
   strength: Number(strength.value) / 100,
   darken: darken.checked,
   thin: thin.checked,
@@ -211,7 +286,6 @@ async function paint(fromVideo = false) {
   const mediaTime = video.currentTime;
   lastPaintTime = mediaTime;
   const starting = canvas.hidden;
-  // Verify pixel upload only on initial frame start to avoid 750ms readback stalls during playback.
   const verify = starting;
   try {
     const frame = await active.draw(presentation(), { verify, starting });
@@ -220,7 +294,9 @@ async function paint(fromVideo = false) {
     if (renderer !== active) return;
     if (starting) {
       canvas.hidden = false;
-      byId('output-size').textContent = `${active.output.width} × ${active.output.height}`;
+      const outText = `${active.output.width} × ${active.output.height}`;
+      byId('output-size').textContent = outText;
+      byId('up-res').textContent = outText;
       byId('vram-budget').textContent = `${active.estimatedVramMb} MB (${active.precision})`;
       gpuState.textContent = 'GPU active';
       gpuState.title = active.adapter;
@@ -278,7 +354,8 @@ function watchPicture(now) {
 function enableTransport(state) {
   const ids = [
     'seek', 'play', 'stop', 'prev-media', 'next-media', 'skip-back', 'skip-fwd',
-    'speed', 'loop-btn', 'snapshot', 'mute', 'volume', 'fullscreen',
+    'speed', 'loop-btn', 'snapshot', 'export-btn', 'mute', 'volume', 'fullscreen',
+    'mini-play-orig', 'mini-play-up', 'mini-mute-orig', 'mini-mute-up', 'mini-fs-orig', 'mini-fs-up',
   ];
   for (const id of ids) byId(id).disabled = !state;
   const hasMultiple = library.getCount() > 1;
@@ -291,6 +368,7 @@ function loadLibraryItem(item, autoplay = true) {
   generation += 1;
   ready = false;
   stopFilter();
+  timelineStrip.clear();
   enableTransport(false);
   video.pause();
   if (objectUrl) {
@@ -304,8 +382,11 @@ function loadLibraryItem(item, autoplay = true) {
   } else {
     src = item.streamUrl;
   }
+  activeStreamSrc = src;
   byId('filename').textContent = item.name;
   byId('source-info').textContent = '';
+  byId('orig-res').textContent = '—';
+  byId('up-res').textContent = '—';
   byId('empty').hidden = true;
   video.dataset.autoplay = autoplay ? '1' : '0';
   video.src = src;
@@ -320,9 +401,17 @@ function timestamp(seconds) {
 
 function timeline() {
   const duration = Number.isFinite(video.duration) ? video.duration : 0;
+  const current = video.currentTime || 0;
   seek.max = String(Math.max(0.01, duration));
-  if (!movingSeek) seek.value = String(video.currentTime || 0);
-  byId('clock').textContent = `${timestamp(video.currentTime)} / ${timestamp(duration)}`;
+  if (!movingSeek) seek.value = String(current);
+  const pct = setRangeFill(seek, current, 0, Math.max(0.01, duration));
+  const text = `${timestamp(current)} / ${timestamp(duration)}`;
+  byId('clock').textContent = text;
+  byId('mini-clock-orig').textContent = text;
+  byId('mini-clock-up').textContent = text;
+  byId('mini-fill-orig').style.width = `${pct}%`;
+  byId('mini-fill-up').style.width = `${pct}%`;
+  timelineStrip.updatePlayhead(current);
 }
 
 function togglePlay() {
@@ -336,6 +425,12 @@ function stopPlayback() {
   video.pause();
   video.currentTime = 0;
   timeline();
+}
+
+function toggleFullscreen() {
+  if (!ready) return;
+  const op = document.fullscreenElement ? document.exitFullscreen() : byId('viewer').requestFullscreen();
+  op.catch((error) => status(`Full screen is unavailable. ${error.message}`));
 }
 
 function saveSnapshot() {
@@ -360,16 +455,7 @@ function saveSnapshot() {
   }, 'image/png');
 }
 
-byId('open-file').addEventListener('click', () => file.click());
-byId('empty-open').addEventListener('click', () => file.click());
-file.addEventListener('change', async () => {
-  if (file.files.length > 0) {
-    await library.openLocalFiles(file.files);
-  }
-  file.value = '';
-});
-
-byId('open-folder').addEventListener('click', async () => {
+async function promptOpenFolder() {
   if (typeof window.showDirectoryPicker === 'function') {
     try {
       const handle = await window.showDirectoryPicker({ mode: 'read' });
@@ -381,22 +467,51 @@ byId('open-folder').addEventListener('click', async () => {
     }
   }
   folderInput.click();
+}
+
+// Taskbar view switching (Split | Side by side)
+byId('view-split').addEventListener('click', () => setViewMode('split'));
+byId('view-sbs').addEventListener('click', () => setViewMode('side-by-side'));
+byId('rail-compare').addEventListener('click', () => {
+  setViewMode(currentView === 'split' ? 'side-by-side' : 'split');
 });
-folderInput.addEventListener('change', async () => {
-  if (folderInput.files.length > 0) {
-    await library.openLocalFiles(folderInput.files);
-  }
-  folderInput.value = '';
-});
-byId('refresh-library').addEventListener('click', () => library.loadFromServer());
 
 byId('toggle-filters').addEventListener('click', () => {
-  const layout = byId('app-layout');
-  const panel = byId('settings-panel');
-  const nextVisible = panel.hidden;
-  panel.hidden = !nextVisible;
-  layout.classList.toggle('filters-collapsed', !nextVisible);
-  byId('toggle-filters').setAttribute('aria-pressed', String(nextVisible));
+  filtersOpen = !filtersOpen;
+  applyLayoutState();
+});
+byId('rail-filters').addEventListener('click', () => {
+  filtersOpen = !filtersOpen;
+  applyLayoutState();
+});
+
+byId('toggle-media').addEventListener('click', () => {
+  mediaOpen = !mediaOpen;
+  applyLayoutState();
+});
+byId('rail-media').addEventListener('click', () => {
+  mediaOpen = !mediaOpen;
+  applyLayoutState();
+});
+
+byId('rail-fit').addEventListener('click', () => {
+  const isCover = stage.classList.toggle('fit-cover');
+  byId('rail-fit').classList.toggle('active', isCover);
+  byId('rail-fit').setAttribute('aria-pressed', String(isCover));
+});
+
+byId('open-file').addEventListener('click', () => file.click());
+byId('empty-open').addEventListener('click', () => file.click());
+file.addEventListener('change', async () => {
+  if (file.files.length > 0) await library.openLocalFiles(file.files);
+  file.value = '';
+});
+
+byId('open-folder').addEventListener('click', promptOpenFolder);
+byId('browse-media').addEventListener('click', promptOpenFolder);
+folderInput.addEventListener('change', async () => {
+  if (folderInput.files.length > 0) await library.openLocalFiles(folderInput.files);
+  folderInput.value = '';
 });
 
 stage.addEventListener('dragover', (event) => {
@@ -415,9 +530,14 @@ stage.addEventListener('drop', async (event) => {
 video.addEventListener('loadeddata', () => {
   ready = true;
   enableTransport(true);
-  byId('source-info').textContent = `${video.videoWidth} × ${video.videoHeight}`;
-  stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  const srcText = `${video.videoWidth} × ${video.videoHeight}`;
+  byId('source-info').textContent = srcText;
+  byId('orig-res').textContent = srcText;
+  if (currentView === 'split') {
+    stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  }
   library.updateActiveMetadata(video.videoWidth, video.videoHeight, video.duration);
+  timelineStrip.build(activeStreamSrc, video.duration);
   sizeOverlay();
   timeline();
   rebuild();
@@ -427,8 +547,10 @@ video.addEventListener('loadeddata', () => {
 });
 video.addEventListener('resize', () => {
   if (!ready || !video.videoHeight) return;
-  byId('source-info').textContent = `${video.videoWidth} × ${video.videoHeight}`;
-  stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
+  const srcText = `${video.videoWidth} × ${video.videoHeight}`;
+  byId('source-info').textContent = srcText;
+  byId('orig-res').textContent = srcText;
+  if (currentView === 'split') stage.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
   sizeOverlay();
   if (renderer && (renderer.inputSize.width !== video.videoWidth || renderer.inputSize.height !== video.videoHeight)) rebuild();
 });
@@ -436,46 +558,45 @@ video.addEventListener('error', () => {
   generation += 1;
   ready = false;
   stopFilter();
+  timelineStrip.clear();
   enableTransport(false);
   byId('empty').hidden = false;
   status('This video could not be opened. Try an MP4, MOV, or WebM file your browser supports.');
 });
 video.addEventListener('ended', () => {
-  if (!video.loop && library.getCount() > 1) {
-    library.next();
-  }
+  if (!video.loop && library.getCount() > 1) library.next();
 });
 video.addEventListener('timeupdate', timeline);
 video.addEventListener('durationchange', timeline);
-video.addEventListener('seeked', () => {
-  paint();
-});
+video.addEventListener('seeked', () => paint());
 video.addEventListener('play', () => {
   play.textContent = 'Pause';
+  byId('mini-play-orig').textContent = '❚❚';
+  byId('mini-play-up').textContent = '❚❚';
   lastVideoCallback = performance.now();
   watchdog = requestAnimationFrame(watchPicture);
 });
 video.addEventListener('pause', () => {
   play.textContent = 'Play';
+  byId('mini-play-orig').textContent = '▶';
+  byId('mini-play-up').textContent = '▶';
   cancelAnimationFrame(watchdog);
 });
 
 play.addEventListener('click', togglePlay);
+byId('mini-play-orig').addEventListener('click', togglePlay);
+byId('mini-play-up').addEventListener('click', togglePlay);
 video.addEventListener('click', togglePlay);
-video.addEventListener('dblclick', () => {
-  if (!ready) return;
-  const op = document.fullscreenElement ? document.exitFullscreen() : byId('viewer').requestFullscreen();
-  op.catch(() => {});
-});
+video.addEventListener('dblclick', toggleFullscreen);
 byId('stop').addEventListener('click', stopPlayback);
 byId('prev-media').addEventListener('click', () => library.prev());
 byId('next-media').addEventListener('click', () => library.next());
 byId('skip-back').addEventListener('click', () => {
-  if (ready) video.currentTime = Math.max(0, video.currentTime - 5);
+  if (ready) video.currentTime = Math.max(0, video.currentTime - 10);
 });
 byId('skip-fwd').addEventListener('click', () => {
   if (ready && Number.isFinite(video.duration)) {
-    video.currentTime = Math.min(video.duration, video.currentTime + 5);
+    video.currentTime = Math.min(video.duration, video.currentTime + 10);
   }
 });
 byId('speed').addEventListener('change', (e) => {
@@ -486,10 +607,12 @@ byId('loop-btn').addEventListener('click', () => {
   byId('loop-btn').setAttribute('aria-pressed', String(video.loop));
 });
 byId('snapshot').addEventListener('click', saveSnapshot);
+byId('export-btn').addEventListener('click', saveSnapshot);
 
 seek.addEventListener('input', () => {
   movingSeek = true;
   video.currentTime = Number(seek.value);
+  setRangeFill(seek, Number(seek.value), 0, Number(seek.max) || 1);
 });
 seek.addEventListener('change', () => { movingSeek = false; timeline(); });
 seek.addEventListener('mousemove', (e) => {
@@ -504,24 +627,32 @@ seek.addEventListener('mousemove', (e) => {
 seek.addEventListener('mouseleave', () => { seekTip.hidden = true; });
 
 byId('mute').addEventListener('click', () => { video.muted = !video.muted; });
-byId('volume').addEventListener('input', (event) => {
+byId('mini-mute-orig').addEventListener('click', () => { video.muted = !video.muted; });
+byId('mini-mute-up').addEventListener('click', () => { video.muted = !video.muted; });
+volume.addEventListener('input', (event) => {
   video.volume = Number(event.target.value);
   video.muted = false;
+  setRangeFill(volume, video.volume, 0, 1);
 });
 video.addEventListener('volumechange', () => {
   byId('mute').textContent = video.muted ? 'Unmute' : 'Mute';
   byId('mute').setAttribute('aria-pressed', String(video.muted));
-  byId('volume').value = String(video.muted ? 0 : video.volume);
+  const eff = video.muted ? 0 : video.volume;
+  volume.value = String(eff);
+  setRangeFill(volume, eff, 0, 1);
+  const icon = video.muted ? '🔇' : '🔊';
+  byId('mini-mute-orig').textContent = icon;
+  byId('mini-mute-up').textContent = icon;
 });
-byId('fullscreen').addEventListener('click', () => {
-  const operation = document.fullscreenElement ? document.exitFullscreen() : byId('viewer').requestFullscreen();
-  operation.catch((error) => status(`Full screen is unavailable. ${error.message}`));
-});
+byId('fullscreen').addEventListener('click', toggleFullscreen);
+byId('mini-fs-orig').addEventListener('click', toggleFullscreen);
+byId('mini-fs-up').addEventListener('click', toggleFullscreen);
 document.addEventListener('fullscreenchange', () => {
   byId('fullscreen').textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
   sizeOverlay();
 });
 new ResizeObserver(sizeOverlay).observe(stage);
+
 document.addEventListener('keydown', (event) => {
   if (event.altKey || event.ctrlKey || event.metaKey || event.target.closest('button, input, select')) return;
   if (event.code === 'KeyO') {
@@ -542,8 +673,7 @@ document.addEventListener('keydown', (event) => {
   } else if (event.code === 'KeyM') {
     video.muted = !video.muted;
   } else if (event.code === 'KeyF') {
-    const op = document.fullscreenElement ? document.exitFullscreen() : byId('viewer').requestFullscreen();
-    op.catch(() => {});
+    toggleFullscreen();
   }
 });
 
@@ -553,11 +683,13 @@ compare.addEventListener('change', () => { updateOverlay(); paint(); });
 split.addEventListener('input', () => { updateOverlay(); paint(); });
 strength.addEventListener('input', () => {
   byId('strength-value').value = `${strength.value}%`;
+  setRangeFill(strength, Number(strength.value), 0, 100);
   paint();
 });
 window.addEventListener('pagehide', () => {
   generation += 1;
   stopFilter();
+  timelineStrip.clear();
   hud.destroy();
   if (objectUrl) URL.revokeObjectURL(objectUrl);
 });
@@ -567,11 +699,10 @@ try {
 } catch {
   gpuAvailable = false;
 }
-gpuState.textContent = gpuAvailable ? 'WebGPU ready' : 'WebGPU unavailable';
+gpuState.textContent = gpuAvailable ? 'GPU active' : 'WebGPU unavailable';
 gpuState.classList.toggle('ready', gpuAvailable);
 byId('filter-settings').disabled = !gpuAvailable;
-updateOverlay();
 
-// Auto-populate workspace media folder on load so thumbnails appear on the left immediately.
+applyLayoutState();
 library.loadFromServer();
 if (ready) rebuild();
