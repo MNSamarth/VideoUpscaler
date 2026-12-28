@@ -285,12 +285,10 @@
           <label class="toggle master-toggle"><input id="enabled" type="checkbox" role="switch" checked /> Enable upscale</label>
           <label class="field" for="mode">Mode</label>
           <select id="mode">
-            <option value="live-action" selected>Live-Action · Perceptual Crisp</option>
-            <option value="live-action-ultra">Live-Action · Deep Texture</option>
-            <option value="balanced">Anime4K · Balanced</option>
-            <option value="tuned">Anime4K · Playback detail</option>
-            <option value="quality">Anime4K · A+A UL</option>
-            <option value="artcnn">ArtCNN · Clean lines (2×)</option>
+            <option value="movie-fsrcnnx" selected>Movie · FSRCNNX</option>
+            <option value="old-compressed">Old / Compressed · Deblock + RAVU</option>
+            <option value="hd-detail">HD Movie · Detail &amp; Clarity</option>
+            <option value="animation">Animation</option>
           </select>
           <label class="field" for="resolution">Upscale limit</label>
           <select id="resolution">
@@ -301,6 +299,8 @@
           </select>
           <label class="field strength-label" for="strength">Filter strength <output id="strength-value" for="strength">100%</output></label>
           <input id="strength" class="gold-range" type="range" min="0" max="100" value="100" aria-label="Filter strength" />
+          <label class="field strength-label" for="grain">Film grain <output id="grain-value" for="grain">0%</output></label>
+          <input id="grain" class="gold-range" type="range" min="0" max="20" value="0" aria-label="Film grain" />
           <label class="toggle"><input id="denoise" type="checkbox" role="switch" /> Bilateral denoise</label>
           <label class="toggle"><input id="clarity" type="checkbox" role="switch" /> Edge clarity</label>
           <label class="toggle"><input id="vivid" type="checkbox" role="switch" /> Vivid SDR color</label>

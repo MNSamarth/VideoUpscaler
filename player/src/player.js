@@ -16,6 +16,7 @@ const enabled = byId('enabled');
 const mode = byId('mode');
 const resolution = byId('resolution');
 const strength = byId('strength');
+const grain = byId('grain');
 const denoise = byId('denoise');
 const clarity = byId('clarity');
 const vivid = byId('vivid');
@@ -49,7 +50,7 @@ let currentModeLabel = 'Original';
 let currentView = 'side-by-side';
 let filtersOpen = true;
 let mediaOpen = true;
-const preferences = [enabled, mode, resolution, strength, denoise, clarity, vivid, darken, thin, compare];
+const preferences = [enabled, mode, resolution, strength, grain, denoise, clarity, vivid, darken, thin, compare];
 
 try {
   const saved = JSON.parse(localStorage.getItem('upscale-controls') || '{}');
@@ -81,6 +82,8 @@ function setRangeFill(input, value, min = 0, max = 100) {
 for (const control of preferences) control.addEventListener('change', savePreferences);
 byId('strength-value').value = `${strength.value}%`;
 setRangeFill(strength, Number(strength.value), 0, 100);
+byId('grain-value').value = `${(Number(grain.value) / 10).toFixed(1)}%`;
+setRangeFill(grain, Number(grain.value), 0, 20);
 setRangeFill(volume, Number(volume.value), 0, 1);
 
 const hud = createResourceHud({
@@ -171,6 +174,7 @@ function updateOverlay() {
   byId('split-overlay').hidden = !(active && isSplit && compare.checked);
   compare.disabled = !active;
   strength.disabled = !active;
+  grain.disabled = !active;
   stage.style.setProperty('--split', `${split.value}%`);
 }
 
@@ -219,6 +223,7 @@ const presentation = () => ({
   // Always show 100% uncropped Upscaled frame in Side-by-side right pane.
   split: currentView === 'split' && compare.checked ? Number(split.value) / 100 : 0,
   strength: Number(strength.value) / 100,
+  grain: Number(grain.value) * 0.0015,
   darken: darken.checked,
   thin: thin.checked,
   clarity: clarity.checked,
@@ -684,6 +689,11 @@ split.addEventListener('input', () => { updateOverlay(); paint(); });
 strength.addEventListener('input', () => {
   byId('strength-value').value = `${strength.value}%`;
   setRangeFill(strength, Number(strength.value), 0, 100);
+  paint();
+});
+grain.addEventListener('input', () => {
+  byId('grain-value').value = `${(Number(grain.value) / 10).toFixed(1)}%`;
+  setRangeFill(grain, Number(grain.value), 0, 20);
   paint();
 });
 window.addEventListener('pagehide', () => {

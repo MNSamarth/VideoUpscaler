@@ -112,14 +112,29 @@ try {
     const video = document.querySelector('#video');
     return !video.seeking && Math.abs(video.currentTime - 5.2) < 0.1;
   });
+  const modeOptions = await page.locator('#mode option').allTextContents();
+  assert.deepEqual(modeOptions, [
+    'Movie · FSRCNNX',
+    'Old / Compressed · Deblock + RAVU',
+    'HD Movie · Detail & Clarity',
+    'Animation',
+  ]);
   const original = await page.locator('#stage').screenshot();
-  await page.locator('#mode').selectOption('quality');
+  await page.locator('#mode').selectOption('old-compressed');
   await upscale.check();
   await waitForFilter(page);
+  const filteredOld = await page.locator('#stage').screenshot();
+  assert.ok(!original.equals(filteredOld), 'Old / Compressed · Deblock + RAVU should change the pixels');
+  await page.locator('#mode').selectOption('hd-detail');
+  await waitForFilter(page);
+  await page.locator('#mode').selectOption('movie-fsrcnnx');
+  await waitForFilter(page);
   const filtered = await page.locator('#stage').screenshot();
-  assert.ok(!original.equals(filtered), 'A+A UL should change the pixels of the paused frame');
+  assert.ok(!original.equals(filtered), 'Movie · FSRCNNX should change the pixels of the paused frame');
   await page.getByRole('slider', { name: 'Filter strength' }).fill('80');
   assert.equal(await page.locator('#strength-value').textContent(), '80%');
+  await page.getByRole('slider', { name: 'Film grain' }).fill('8');
+  assert.equal(await page.locator('#grain-value').textContent(), '0.8%');
   await page.getByRole('switch', { name: 'Darken lines' }).check();
   await page.getByRole('switch', { name: 'Thin lines' }).check();
   await page.getByRole('switch', { name: 'Compare with original' }).check();
@@ -147,7 +162,7 @@ try {
   // Switch back to Side by side view with Filters open for remaining controls checks.
   await page.locator('#view-sbs').click();
   await upscale.uncheck();
-  assert.equal(await page.locator('#mode').inputValue(), 'quality');
+  assert.equal(await page.locator('#mode').inputValue(), 'movie-fsrcnnx');
   assert.equal(await page.locator('#strength').inputValue(), '80');
   await upscale.check();
   await waitForFilter(page);
@@ -166,7 +181,7 @@ try {
   assert.ok(await hasPicture(page.locator('#output')), '4K denoise must keep presenting a picture');
   if (existsSync(resolve('../models/ArtCNN_C4F16_DS.glsl'))) {
     await upscale.uncheck();
-    await page.locator('#mode').selectOption('artcnn');
+    await page.locator('#mode').selectOption('animation');
     await page.locator('#denoise').uncheck();
     await upscale.check();
     await waitForFilter(page);
@@ -176,8 +191,8 @@ try {
     await page.waitForFunction(() => Number(document.querySelector('#processed').textContent) > 1);
     const finished = await page.locator('#stage').screenshot();
     assert.ok(!clean.equals(finished), 'Finishing controls must change the rendered picture');
-    assert.ok(await hasPicture(page.locator('#output')), 'ArtCNN with finishing must show a picture');
-    console.log('Passed ArtCNN and the edge clarity and SDR color controls.');
+    assert.ok(await hasPicture(page.locator('#output')), 'Animation preset with finishing must show a picture');
+    console.log('Passed Animation preset and the edge clarity and SDR color controls.');
   }
   assert.deepEqual(errors, []);
   await page.close();

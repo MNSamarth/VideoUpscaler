@@ -1,5 +1,6 @@
 import { BilateralMean, ClampHighlights, CNNM, CNNUL, CNNx2M, CNNx2UL, Downscale } from 'anime4k-webgpu';
 import { LiveActionPerceptual } from './live_action.js';
+import { OldCompressedRavu } from './old_video.js';
 
 const presentShader = /* wgsl */ `
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -77,7 +78,17 @@ fn vivid(rgb: vec3f) -> vec3f {
   return clamp(graded + gain * (rgb - center), vec3f(0.0), vec3f(1.0));
 }
 
-@fragment fn fragment(@location(0) uv: vec2f) -> @location(0) vec4f {
+fn filmGrain(pos: vec2f, seed: f32) -> f32 {
+  let p = fract(pos * 0.1031 + vec2f(seed * 0.1731, seed * 0.2917));
+  let h = dot(p, p.yx + 33.33);
+  let r1 = fract((p.x + p.y) * h);
+  let p2 = fract(pos * 0.1373 + vec2f(seed * 0.3119, seed * 0.1273));
+  let h2 = dot(p2, p2.yx + 19.19);
+  let r2 = fract((p2.x + p2.y) * h2);
+  return (r1 + r2) - 1.0;
+}
+
+@fragment fn fragment(@location(0) uv: vec2f, @builtin(position) pos: vec4f) -> @location(0) vec4f {
   let compare = controls.compare;
   if (uv.x < compare.x) {
     return vec4f(textureSampleLevel(originalFrame, frameSampler, uv, 0.0).rgb, 1.0);
@@ -85,13 +96,16 @@ fn vivid(rgb: vec3f) -> vec3f {
   var filtered = textureSampleLevel(frame, frameSampler, uv, 0.0).rgb;
   if (compare.z + compare.w + controls.finish.x > 0.0) { filtered = edges(filtered, uv); }
   if (controls.finish.y > 0.0) { filtered = vivid(clamp(filtered, vec3f(0), vec3f(1))); }
+  if (controls.finish.z > 0.0) {
+    filtered = clamp(filtered + vec3f(filmGrain(pos.xy, controls.finish.w) * controls.finish.z), vec3f(0.0), vec3f(1.0));
+  }
   if (compare.y >= 1.0) { return vec4f(filtered, 1.0); }
   let original = textureSampleLevel(originalFrame, frameSampler, uv, 0.0).rgb;
   return vec4f(mix(original, filtered, compare.y), 1.0);
 }
 `;
 
-function makeStages(device, inputTexture, output, mode, denoise, ArtCnn) {
+function makeStages(device, inputTexture, output, mode, denoise, NeuralClass) {
   const stages = [];
   let texture = inputTexture;
   const add = (Stage, options = {}) => {
@@ -106,8 +120,13 @@ function makeStages(device, inputTexture, output, mode, denoise, ArtCnn) {
     }
   };
 
-  if (mode === 'live-action' || mode === 'live-action-ultra') {
-    add(LiveActionPerceptual, { outputSize: output, ultra: mode === 'live-action-ultra' });
+  if (mode === 'movie-fsrcnnx') {
+    if (NeuralClass) {
+      add(NeuralClass);
+      fit(output.width, output.height);
+    } else {
+      add(LiveActionPerceptual, { outputSize: output, ultra: false });
+    }
     if (denoise) {
       const bilateral = add(BilateralMean);
       bilateral.updateParam('strength', 0.14);
@@ -116,34 +135,50 @@ function makeStages(device, inputTexture, output, mode, denoise, ArtCnn) {
     return { stages, texture };
   }
 
-  if (ArtCnn) {
-    add(ArtCnn);
-  } else {
-    add(ClampHighlights);
-  }
-  if (mode === 'quality') {
-    add(CNNUL);
-    if (output.height > texture.height * 1.2) add(CNNx2UL);
-    add(CNNUL);
-    if (output.height > texture.height * 1.2) {
-      fit(Math.ceil(output.width / 2), Math.ceil(output.height / 2));
-      add(CNNx2UL);
+  if (mode === 'old-compressed') {
+    add(OldCompressedRavu, { outputSize: output });
+    if (denoise) {
+      const bilateral = add(BilateralMean);
+      bilateral.updateParam('strength', 0.18);
+      bilateral.updateParam('strength2', 0.5);
     }
-  } else if (mode === 'tuned') {
-    add(CNNUL);
-    add(CNNM);
-    if (output.height > texture.height * 1.2) add(CNNx2M);
-  } else if (!ArtCnn) {
-    add(CNNM);
-    if (output.height > texture.height * 1.2) add(CNNx2M);
+    return { stages, texture };
   }
-  fit(output.width, output.height);
-  if (denoise) {
-    const bilateral = add(BilateralMean);
-    // Both sigmas must be positive. A half-pixel spatial sigma uses a 3×3 kernel.
-    bilateral.updateParam('strength', 0.18);
-    bilateral.updateParam('strength2', 0.5);
+
+  if (mode === 'hd-detail') {
+    add(LiveActionPerceptual, { outputSize: output, ultra: false });
+    if (denoise) {
+      const bilateral = add(BilateralMean);
+      bilateral.updateParam('strength', 0.12);
+      bilateral.updateParam('strength2', 0.4);
+    }
+    return { stages, texture };
   }
+
+  if (mode === 'animation') {
+    if (NeuralClass) {
+      add(NeuralClass);
+    } else {
+      add(ClampHighlights);
+      add(CNNUL);
+      if (output.height > texture.height * 1.2) add(CNNx2UL);
+      add(CNNUL);
+      if (output.height > texture.height * 1.2) {
+        fit(Math.ceil(output.width / 2), Math.ceil(output.height / 2));
+        add(CNNx2UL);
+      }
+    }
+    fit(output.width, output.height);
+    if (denoise) {
+      const bilateral = add(BilateralMean);
+      bilateral.updateParam('strength', 0.18);
+      bilateral.updateParam('strength2', 0.5);
+    }
+    return { stages, texture };
+  }
+
+  // Fallback for any legacy preset id
+  add(LiveActionPerceptual, { outputSize: output, ultra: false });
   return { stages, texture };
 }
 
@@ -186,7 +221,20 @@ function frameReader({ width, height }) {
 }
 
 export async function createGpuRenderer(canvas, video, { mode, maxHeight, denoise, onError }) {
-  const ArtCnn = mode === 'artcnn' ? await (await import('./artcnn.js')).loadArtCnn() : undefined;
+  let NeuralClass;
+  if (mode === 'movie-fsrcnnx') {
+    try {
+      NeuralClass = await (await import('./fsrcnnx.js')).loadFsrcnnx();
+    } catch {
+      NeuralClass = undefined;
+    }
+  } else if (mode === 'animation') {
+    try {
+      NeuralClass = await (await import('./artcnn.js')).loadArtCnn();
+    } catch {
+      NeuralClass = undefined;
+    }
+  }
   const gpu = navigator.gpu;
   if (!gpu) throw new Error('WebGPU is unavailable in this browser.');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -196,11 +244,11 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
   const device = await adapter.requestDevice({ requiredFeatures });
   device.addEventListener('uncapturederror', ({ error }) => onError(error));
   const inputSize = { width: video.videoWidth, height: video.videoHeight };
-  const scale = mode === 'quality' || mode === 'live-action' || mode === 'live-action-ultra' ? 4 : 2;
+  const scale = mode === 'old-compressed' || mode === 'hd-detail' || (mode === 'animation' && !NeuralClass) ? 4 : 2;
   const height = Math.max(inputSize.height, Math.min(maxHeight, inputSize.height * scale));
   const output = { width: Math.round(height * inputSize.width / inputSize.height), height };
   const limit = device.limits.maxTextureDimension2D;
-  const firstScale = ArtCnn || output.height > inputSize.height * 1.2 ? 2 : 1;
+  const firstScale = NeuralClass || output.height > inputSize.height * 1.2 ? 2 : 1;
   const widthCeiling = Math.max(output.width + 1, inputSize.width * firstScale);
   const heightCeiling = Math.max(output.height + 1, inputSize.height * firstScale);
 
@@ -216,14 +264,18 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         format: 'rgba8unorm',
         usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
-      const { stages, texture } = makeStages(device, input, output, mode, denoise, ArtCnn);
+      const { stages, texture } = makeStages(device, input, output, mode, denoise, NeuralClass);
       const estimatedTextureBytes =
         inputSize.width * inputSize.height * 4 +
         stages.reduce((total, stage) => {
           const outTex = stage.getOutputTexture?.();
           const w = outTex?.width || output.width;
           const h = outTex?.height || output.height;
-          return total + w * h * 8;
+          let extra = 0;
+          if (Array.isArray(stage.extraTextures)) {
+            for (const tex of stage.extraTextures) extra += tex.width * tex.height * 8;
+          }
+          return total + w * h * 8 + extra;
         }, 0) +
         output.width * output.height * 4;
       const estimatedVramMb = Math.round((estimatedTextureBytes / (1024 * 1024)) * 10) / 10;
@@ -349,6 +401,8 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         controlValues[3] = Number(options.thin);
         controlValues[4] = Number(options.clarity);
         controlValues[5] = Number(options.vivid);
+        controlValues[6] = options.grain || 0;
+        controlValues[7] = (video.currentTime * 60) % 997.0;
         device.queue.writeBuffer(controls, 0, controlValues);
         render(encoder, context.getCurrentTexture().createView(), present, bindings);
         device.queue.submit([encoder.finish()]);
