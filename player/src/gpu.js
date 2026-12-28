@@ -1,4 +1,5 @@
 import { BilateralMean, ClampHighlights, CNNM, CNNUL, CNNx2M, CNNx2UL, Downscale } from 'anime4k-webgpu';
+import { LiveActionPerceptual } from './live_action.js';
 
 const presentShader = /* wgsl */ `
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -105,6 +106,16 @@ function makeStages(device, inputTexture, output, mode, denoise, ArtCnn) {
     }
   };
 
+  if (mode === 'live-action' || mode === 'live-action-ultra') {
+    add(LiveActionPerceptual, { outputSize: output, ultra: mode === 'live-action-ultra' });
+    if (denoise) {
+      const bilateral = add(BilateralMean);
+      bilateral.updateParam('strength', 0.14);
+      bilateral.updateParam('strength2', 0.45);
+    }
+    return { stages, texture };
+  }
+
   if (ArtCnn) {
     add(ArtCnn);
   } else {
@@ -180,11 +191,12 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
   if (!gpu) throw new Error('WebGPU is unavailable in this browser.');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new Error('The browser could not find a WebGPU adapter.');
-  const requiredFeatures = ArtCnn && adapter.features.has('shader-f16') ? ['shader-f16'] : [];
+  const useHalf = adapter.features.has('shader-f16');
+  const requiredFeatures = useHalf ? ['shader-f16'] : [];
   const device = await adapter.requestDevice({ requiredFeatures });
   device.addEventListener('uncapturederror', ({ error }) => onError(error));
   const inputSize = { width: video.videoWidth, height: video.videoHeight };
-  const scale = mode === 'quality' ? 4 : 2;
+  const scale = mode === 'quality' || mode === 'live-action' || mode === 'live-action-ultra' ? 4 : 2;
   const height = Math.max(inputSize.height, Math.min(maxHeight, inputSize.height * scale));
   const output = { width: Math.round(height * inputSize.width / inputSize.height), height };
   const limit = device.limits.maxTextureDimension2D;
@@ -205,6 +217,16 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
         usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       const { stages, texture } = makeStages(device, input, output, mode, denoise, ArtCnn);
+      const estimatedTextureBytes =
+        inputSize.width * inputSize.height * 4 +
+        stages.reduce((total, stage) => {
+          const outTex = stage.getOutputTexture?.();
+          const w = outTex?.width || output.width;
+          const h = outTex?.height || output.height;
+          return total + w * h * 8;
+        }, 0) +
+        output.width * output.height * 4;
+      const estimatedVramMb = Math.round((estimatedTextureBytes / (1024 * 1024)) * 10) / 10;
       const presentModule = device.createShaderModule({ code: presentShader });
       const format = gpu.getPreferredCanvasFormat();
       const present = device.createRenderPipeline({
@@ -334,7 +356,15 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
       }
 
       return {
-        inputSize, output, lost: device.lost,
+        inputSize,
+        output,
+        lost: device.lost,
+        estimatedVramMb,
+        precision: useHalf ? 'f16' : 'f32',
+        stageCount: stages.length + 1,
+        get uploadMode() {
+          return readDecoded ? 'canvas-readback' : 'gpu-direct';
+        },
         adapter: adapter.info?.description || adapter.info?.vendor || 'WebGPU adapter',
         attach() {
           context = canvas.getContext('webgpu');

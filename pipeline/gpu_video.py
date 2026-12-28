@@ -13,6 +13,7 @@ from typing import Callable
 import av
 
 from pipeline.postprocess import compute_target_dimensions
+from pipeline.resources import has_nvenc
 
 
 def display_dimensions(source: Path, target_height: int | Callable[[int], int]) -> tuple[int, int, int]:
@@ -77,9 +78,14 @@ def render_gpu_video(
             return
 
         output = work / "render.mp4"
+        encode_args = (
+            ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", str(crf)]
+            if has_nvenc()
+            else ["-c:v", "libx264", "-preset", "fast", "-crf", str(crf)]
+        )
         command.extend([
             "-map", "0:a?", "-vf", filters + ",hwdownload,format=yuv420p,setsar=1",
-            "-c:v", "libx264", "-preset", "fast", "-crf", str(crf), "-c:a", "copy",
+            *encode_args, "-c:a", "copy",
             "-fps_mode", "passthrough", "-movflags", "+faststart", str(output),
         ])
         subprocess.run(command, cwd=work, check=True)

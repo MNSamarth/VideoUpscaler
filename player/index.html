@@ -3,18 +3,45 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#14161b" />
+    <meta name="theme-color" content="#14090b" />
     <link rel="icon" href="data:," />
     <title>Video Upscaler</title>
     <script type="module" src="/src/player.js"></script>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Video Upscaler</div>
-      <button id="open-file" class="button primary" type="button">Open video</button>
-      <input id="file" type="file" accept="video/*,.mkv" hidden />
+    <header class="topbar" role="toolbar" aria-label="Application taskbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>Video Upscaler</span>
+        <span class="brand-sub">Studio</span>
+      </div>
+      <div class="taskbar-actions">
+        <button id="open-folder" class="button" type="button" title="Browse a local video folder">Open folder</button>
+        <input id="folder-input" type="file" webkitdirectory multiple hidden />
+        <button id="open-file" class="button primary" type="button">Open video</button>
+        <input id="file" type="file" accept="video/*,.mkv" multiple hidden />
+        <button id="hud-toggle" class="button hud-pill" type="button" aria-pressed="false" title="Toggle resource and FPS overlay (O)">
+          <span class="hud-dot" aria-hidden="true"></span>
+          Overlay
+        </button>
+        <button id="toggle-filters" class="button" type="button" aria-pressed="true" title="Show or hide filter panel">Filters</button>
+      </div>
     </header>
-    <main class="layout">
+
+    <main class="layout" id="app-layout">
+      <aside class="library" aria-label="Folder media library">
+        <div class="library-head">
+          <h2>Media</h2>
+          <span id="library-count" class="badge gold">0 videos</span>
+        </div>
+        <div class="library-path-row">
+          <span id="folder-label" class="folder-label" title="Current media folder">Workspace</span>
+          <button id="refresh-library" class="icon-btn" type="button" title="Refresh folder">↻</button>
+        </div>
+        <input id="library-search" class="library-search" type="search" placeholder="Filter folder videos…" aria-label="Filter folder videos" />
+        <ul id="media-list" class="media-list" aria-label="Folder videos"></ul>
+      </aside>
+
       <section class="viewer" id="viewer" aria-label="Video player">
         <div class="file-info">
           <strong id="filename">Local playback</strong>
@@ -29,17 +56,53 @@
             <div class="split-line"></div>
             <input id="split" type="range" min="5" max="95" value="50" aria-label="Comparison divider" />
           </div>
+          <aside id="resource-hud" class="resource-hud" hidden aria-label="Live resource overlay">
+            <div class="hud-header">
+              <span class="hud-title">LIVE TELEMETRY</span>
+              <span id="hud-mode" class="hud-mode">Original</span>
+            </div>
+            <dl class="hud-grid">
+              <div><dt>FPS</dt><dd id="hud-fps">0.0 fps</dd></div>
+              <div><dt>LATENCY</dt><dd id="hud-latency">—</dd></div>
+              <div><dt>RES</dt><dd id="hud-res">—</dd></div>
+              <div><dt>CPU</dt><dd id="hud-cpu">—</dd></div>
+              <div><dt>GPU</dt><dd id="hud-gpu">—</dd></div>
+              <div><dt>RAM</dt><dd id="hud-ram">—</dd><dd id="hud-heap" class="hud-heap"></dd></div>
+              <div id="hud-render-row" hidden><dt>RENDER</dt><dd id="hud-render">—</dd></div>
+            </dl>
+          </aside>
           <div id="empty" class="empty">
             <span class="empty-mark" aria-hidden="true">▶</span>
             <button id="empty-open" type="button" class="button primary">Choose a video</button>
-            <span>or drop a file here</span>
+            <span>or select a clip from the folder on the left</span>
           </div>
         </div>
         <div class="transport">
-          <input id="seek" type="range" min="0" max="0.01" value="0" step="any" aria-label="Seek" disabled />
+          <div class="seek-wrap">
+            <input id="seek" type="range" min="0" max="0.01" value="0" step="any" aria-label="Seek" disabled />
+            <span id="seek-tip" class="seek-tip" hidden>0:00</span>
+          </div>
           <div class="transport-row">
-            <button class="button" id="play" type="button" disabled>Play</button>
+            <div class="vlc-group">
+              <button class="button" id="prev-media" type="button" title="Previous video" disabled>⏮</button>
+              <button class="button primary" id="play" type="button" disabled>Play</button>
+              <button class="button" id="stop" type="button" title="Stop" disabled>■</button>
+              <button class="button" id="next-media" type="button" title="Next video" disabled>⏭</button>
+              <button class="button" id="skip-back" type="button" title="Back 5s" disabled>-5s</button>
+              <button class="button" id="skip-fwd" type="button" title="Forward 5s" disabled>+5s</button>
+            </div>
             <span class="clock" id="clock">0:00 / 0:00</span>
+            <div class="vlc-extras">
+              <select id="speed" class="speed-select" aria-label="Playback speed" disabled>
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1.0×</option>
+                <option value="1.25">1.25×</option>
+                <option value="1.5">1.5×</option>
+                <option value="2">2.0×</option>
+              </select>
+              <button class="button" id="loop-btn" type="button" aria-pressed="false" title="Loop current video" disabled>Loop</button>
+              <button class="button" id="snapshot" type="button" title="Save upscaled frame PNG" disabled>Snap</button>
+            </div>
             <div class="audio">
               <button class="button" id="mute" type="button" aria-pressed="false" disabled>Mute</button>
               <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="Volume" disabled />
@@ -48,7 +111,8 @@
           </div>
         </div>
       </section>
-      <aside class="settings" aria-label="Upscale settings">
+
+      <aside class="settings" id="settings-panel" aria-label="Upscale settings">
         <div class="settings-top">
           <h1>Upscale filter</h1>
           <span id="gpu-state" class="badge">Checking GPU</span>
@@ -58,8 +122,10 @@
           <label class="toggle master-toggle"><input id="enabled" type="checkbox" role="switch" checked /> Enable upscale</label>
           <label class="field" for="mode">Mode</label>
           <select id="mode">
+            <option value="live-action" selected>Live-Action · Perceptual Crisp</option>
+            <option value="live-action-ultra">Live-Action · Deep Texture</option>
             <option value="balanced">Anime4K · Balanced</option>
-            <option value="tuned" selected>Anime4K · Playback detail</option>
+            <option value="tuned">Anime4K · Playback detail</option>
             <option value="quality">Anime4K · A+A UL</option>
             <option value="artcnn">ArtCNN · Clean lines (2×)</option>
           </select>
@@ -82,6 +148,7 @@
         <dl class="stats">
           <div><dt>Filter output</dt><dd id="output-size">—</dd></div>
           <div><dt>Filter latency</dt><dd id="gpu-time">—</dd></div>
+          <div><dt>Shader budget</dt><dd id="vram-budget">—</dd></div>
           <div><dt>Filtered frames</dt><dd id="processed">—</dd></div>
           <div><dt>Skipped by filter</dt><dd id="skipped">—</dd></div>
         </dl>

@@ -7,6 +7,8 @@ __pycache__/
 .env
 .env.*
 !.env.example
+.render_telemetry.json
+.render_telemetry.tmp
 player/node_modules/
 player/dist/
 player/.browser-profile/

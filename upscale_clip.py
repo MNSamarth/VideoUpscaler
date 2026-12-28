@@ -15,6 +15,7 @@ from pipeline.adaptive import AdaptiveFinisher, analyze_shots
 from pipeline.deconvolution import deconvolve_luminance
 from pipeline.portrait import PortraitFinisher, read_graphic_mask
 from pipeline.realbasicvsr import VideoRestorer
+from pipeline.resources import TELEMETRY_PATH, apply_balanced_runtime, write_render_telemetry
 from pipeline.temporal_windows import TemporalWindows
 from pipeline.timed_video import render_video
 
@@ -204,8 +205,34 @@ def main(argv: list[str] | None = None) -> int:
 
         started = time.perf_counter()
         processed = 0
+        last_telemetry = 0.0
+        hw_profile = apply_balanced_runtime()
+        render_dims = {"width": 0, "height": 0}
+        render_label = (
+            "RealBasicVSR" if video_restorer
+            else args.model.name if restorer
+            else args.enhance or "source-filter"
+        )
+
+        def publish_telemetry(active: bool) -> None:
+            elapsed = max(time.perf_counter() - started, 1e-6)
+            write_render_telemetry({
+                "active": active,
+                "mode": render_label,
+                "source": source.name,
+                "output": destination.name,
+                "width": render_dims["width"],
+                "height": render_dims["height"],
+                "frames": processed,
+                "fps": round(processed / elapsed, 2) if processed else 0.0,
+                "elapsed_s": round(elapsed, 1),
+                "opencv_threads": hw_profile.opencv_threads,
+                "updated_at": time.time(),
+            }, TELEMETRY_PATH)
 
         def make_postprocessor(width, height):
+            render_dims["width"] = width
+            render_dims["height"] = height
             postprocess = FramePostprocessor(
                 scale, width, height, ai_strength=args.ai_strength, grain_strength=args.grain,
                 seed=args.seed, shadow_lift=args.shadow_lift, detail=0 if portrait else args.detail,
@@ -214,13 +241,18 @@ def main(argv: list[str] | None = None) -> int:
                 vivid=args.finish == "vivid" and adaptive is None,
             )
             print(f"Rendering {width}x{height}: {destination.name}", flush=True)
+            publish_telemetry(True)
             return postprocess
 
         def record_progress(count):
-            nonlocal processed
+            nonlocal processed, last_telemetry
             processed += count
+            now = time.perf_counter()
+            if now - last_telemetry >= 0.5:
+                last_telemetry = now
+                publish_telemetry(True)
             if processed % 30 < count or video_restorer:
-                elapsed = time.perf_counter() - started
+                elapsed = now - started
                 print(f"{processed} frames ({processed / elapsed:.2f} fps)", flush=True)
 
         def make_processor(width, height):
@@ -251,13 +283,16 @@ def main(argv: list[str] | None = None) -> int:
 
             return TemporalWindows(process, args.window, context=3)
 
-        frames = render_video(
-            source, destination, make_processor, scale=scale,
-            target_height=animation_target_height if args.target_height is None else args.target_height,
-            start=args.start, duration=args.duration,
-            temporal=args.temporal, crf=args.crf, preset=args.preset, overwrite=args.overwrite,
-            make_windows=make_windows if video_restorer else None,
-        )
+        try:
+            frames = render_video(
+                source, destination, make_processor, scale=scale,
+                target_height=animation_target_height if args.target_height is None else args.target_height,
+                start=args.start, duration=args.duration,
+                temporal=args.temporal, crf=args.crf, preset=args.preset, overwrite=args.overwrite,
+                make_windows=make_windows if video_restorer else None,
+            )
+        finally:
+            publish_telemetry(False)
     except (ValueError, OSError, RuntimeError, av.error.FFmpegError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

@@ -48,6 +48,37 @@ try {
   });
   assert.ok(gpu, 'Chromium must expose a WebGPU adapter for the filter test');
   console.log('Chromium adapter:', gpu);
+
+  // Verify Cardinal Red & Gold theme, folder media library thumbnails, and taskbar resource overlay.
+  const themeTokens = await page.evaluate(() => {
+    const styles = getComputedStyle(document.documentElement);
+    return {
+      cardinal: styles.getPropertyValue('--cardinal').trim().toLowerCase(),
+      gold: styles.getPropertyValue('--gold').trim().toLowerCase(),
+    };
+  });
+  assert.equal(themeTokens.cardinal, '#9e1b32');
+  assert.equal(themeTokens.gold, '#d4af37');
+
+  await page.waitForFunction(() => document.querySelectorAll('#media-list .media-item').length > 0, undefined, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll('#media-list .media-thumb img').length > 0, undefined, { timeout: 25000 });
+  const thumbCount = await page.locator('#media-list .media-thumb img').count();
+  console.log('Folder media thumbnails generated:', thumbCount);
+
+  const hudToggle = page.locator('#hud-toggle');
+  await hudToggle.click();
+  await page.waitForFunction(() => !document.querySelector('#resource-hud').hidden &&
+    document.querySelector('#hud-cpu').textContent.includes('%'), undefined, { timeout: 10000 });
+  assert.equal(await hudToggle.getAttribute('aria-pressed'), 'true');
+  const hudSnapshot = await page.evaluate(() => ({
+    fps: document.querySelector('#hud-fps').textContent,
+    res: document.querySelector('#hud-res').textContent,
+    cpu: document.querySelector('#hud-cpu').textContent,
+    gpu: document.querySelector('#hud-gpu').textContent,
+    ram: document.querySelector('#hud-ram').textContent,
+  }));
+  console.log('Overlay telemetry active:', hudSnapshot);
+
   await page.locator('#file').setInputFiles(clip);
 
   await waitForFilter(page);
@@ -96,6 +127,10 @@ try {
     await page.screenshot({ path: resolve(artifacts, 'player-webgpu-review.png'), fullPage: true });
     await page.locator('#stage').screenshot({ path: resolve(artifacts, 'player-webgpu-split.png') });
   }
+  await hudToggle.click();
+  assert.equal(await page.locator('#resource-hud').isHidden(), true);
+  await hudToggle.click();
+  assert.equal(await page.locator('#resource-hud').isHidden(), false);
   await upscale.uncheck();
   assert.equal(await page.locator('#mode').inputValue(), 'quality');
   assert.equal(await page.locator('#strength').inputValue(), '80');

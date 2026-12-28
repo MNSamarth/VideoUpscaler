@@ -23,6 +23,7 @@ from pipeline.postprocess import (
     multiscale_luma_correction, temporal_cleanup, vivid_finish, vivid_rgb24,
 )
 from pipeline.realbasicvsr import _BasicVSR
+from pipeline.resources import detect_hardware_profile, write_render_telemetry
 from pipeline.temporal_windows import TemporalWindows
 from pipeline.timed_video import render_video
 from interpolate_clip import restore_original_frames
@@ -368,3 +369,14 @@ class RestorationTests(unittest.TestCase):
                     self.assertEqual(frame_count, 17)
                     self.assertEqual(output_video, source_video)
                     self.assertEqual(output_audio, source_audio)
+
+    def test_hardware_profile_and_telemetry_heartbeat(self):
+        profile = detect_hardware_profile()
+        self.assertGreaterEqual(profile.cpu_threads, 1)
+        self.assertGreaterEqual(profile.opencv_threads, 2)
+        self.assertLessEqual(profile.opencv_threads, 8)
+        self.assertIn(profile.recommended_tile_fp16, (256, 384, 512))
+        with tempfile.TemporaryDirectory() as directory:
+            telemetry_file = Path(directory, "telemetry.json")
+            write_render_telemetry({"active": True, "fps": 12.5}, telemetry_file)
+            self.assertIn('"fps": 12.5', telemetry_file.read_text(encoding="utf-8"))
