@@ -297,6 +297,12 @@
             <option value="2160">4K (up to 2160p)</option>
             <option value="source2x">2× source</option>
           </select>
+          <label class="field strength-label" for="depixelate">De-pixelate <output id="depixelate-value" for="depixelate">60%</output></label>
+          <input id="depixelate" class="gold-range" type="range" min="0" max="100" value="60" aria-label="De-pixelate" />
+          <label class="field strength-label" for="sharpen">Sharpen <output id="sharpen-value" for="sharpen">70%</output></label>
+          <input id="sharpen" class="gold-range" type="range" min="0" max="100" value="70" aria-label="Sharpen" />
+          <label class="field strength-label" for="color-pop">Color &amp; Pop <output id="color-pop-value" for="color-pop">65%</output></label>
+          <input id="color-pop" class="gold-range" type="range" min="0" max="100" value="65" aria-label="Color and Pop" />
           <label class="field strength-label" for="strength">Filter strength <output id="strength-value" for="strength">100%</output></label>
           <input id="strength" class="gold-range" type="range" min="0" max="100" value="100" aria-label="Filter strength" />
           <label class="field strength-label" for="grain">Film grain <output id="grain-value" for="grain">0%</output></label>

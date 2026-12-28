@@ -16,6 +16,9 @@ const enabled = byId('enabled');
 const mode = byId('mode');
 const resolution = byId('resolution');
 const strength = byId('strength');
+const depixelate = byId('depixelate');
+const sharpen = byId('sharpen');
+const colorPop = byId('color-pop');
 const grain = byId('grain');
 const denoise = byId('denoise');
 const clarity = byId('clarity');
@@ -50,7 +53,7 @@ let currentModeLabel = 'Original';
 let currentView = 'side-by-side';
 let filtersOpen = true;
 let mediaOpen = true;
-const preferences = [enabled, mode, resolution, strength, grain, denoise, clarity, vivid, darken, thin, compare];
+const preferences = [enabled, mode, resolution, depixelate, sharpen, colorPop, strength, grain, denoise, clarity, vivid, darken, thin, compare];
 
 try {
   const saved = JSON.parse(localStorage.getItem('upscale-controls') || '{}');
@@ -80,6 +83,21 @@ function setRangeFill(input, value, min = 0, max = 100) {
 }
 
 for (const control of preferences) control.addEventListener('change', savePreferences);
+const PRESET_DEFAULTS = {
+  'movie-fsrcnnx': { depixelate: 55, sharpen: 70, colorPop: 65 },
+  'old-compressed': { depixelate: 80, sharpen: 78, colorPop: 72 },
+  'hd-detail': { depixelate: 20, sharpen: 72, colorPop: 55 },
+  animation: { depixelate: 0, sharpen: 0, colorPop: 0 },
+};
+function syncRemasterReadouts() {
+  byId('depixelate-value').value = `${depixelate.value}%`;
+  setRangeFill(depixelate, Number(depixelate.value), 0, 100);
+  byId('sharpen-value').value = `${sharpen.value}%`;
+  setRangeFill(sharpen, Number(sharpen.value), 0, 100);
+  byId('color-pop-value').value = `${colorPop.value}%`;
+  setRangeFill(colorPop, Number(colorPop.value), 0, 100);
+}
+syncRemasterReadouts();
 byId('strength-value').value = `${strength.value}%`;
 setRangeFill(strength, Number(strength.value), 0, 100);
 byId('grain-value').value = `${(Number(grain.value) / 10).toFixed(1)}%`;
@@ -174,6 +192,9 @@ function updateOverlay() {
   byId('split-overlay').hidden = !(active && isSplit && compare.checked);
   compare.disabled = !active;
   strength.disabled = !active;
+  depixelate.disabled = !active;
+  sharpen.disabled = !active;
+  colorPop.disabled = !active;
   grain.disabled = !active;
   stage.style.setProperty('--split', `${split.value}%`);
 }
@@ -223,6 +244,9 @@ const presentation = () => ({
   // Always show 100% uncropped Upscaled frame in Side-by-side right pane.
   split: currentView === 'split' && compare.checked ? Number(split.value) / 100 : 0,
   strength: Number(strength.value) / 100,
+  smooth: Number(depixelate.value) / 100,
+  sharpen: Number(sharpen.value) / 100,
+  colorPop: Number(colorPop.value) / 100,
   grain: Number(grain.value) * 0.0015,
   darken: darken.checked,
   thin: thin.checked,
@@ -682,10 +706,26 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
+mode.addEventListener('change', () => {
+  const preset = PRESET_DEFAULTS[mode.value];
+  if (preset) {
+    depixelate.value = String(preset.depixelate);
+    sharpen.value = String(preset.sharpen);
+    colorPop.value = String(preset.colorPop);
+    syncRemasterReadouts();
+    savePreferences();
+  }
+});
 for (const control of [enabled, mode, resolution, denoise]) control.addEventListener('change', rebuild);
 for (const control of [clarity, vivid, darken, thin]) control.addEventListener('change', () => paint());
 compare.addEventListener('change', () => { updateOverlay(); paint(); });
 split.addEventListener('input', () => { updateOverlay(); paint(); });
+for (const slider of [depixelate, sharpen, colorPop]) {
+  slider.addEventListener('input', () => {
+    syncRemasterReadouts();
+    paint();
+  });
+}
 strength.addEventListener('input', () => {
   byId('strength-value').value = `${strength.value}%`;
   setRangeFill(strength, Number(strength.value), 0, 100);

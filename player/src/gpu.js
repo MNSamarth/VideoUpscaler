@@ -1,6 +1,6 @@
 import { BilateralMean, ClampHighlights, CNNM, CNNUL, CNNx2M, CNNx2UL, Downscale } from 'anime4k-webgpu';
 import { LiveActionPerceptual } from './live_action.js';
-import { OldCompressedRavu } from './old_video.js';
+import { BlockbusterRemaster, RemasterPostpass, RemasterPrepass } from './remaster.js';
 
 const presentShader = /* wgsl */ `
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -121,6 +121,7 @@ function makeStages(device, inputTexture, output, mode, denoise, NeuralClass) {
   };
 
   if (mode === 'movie-fsrcnnx') {
+    add(RemasterPrepass);
     if (NeuralClass) {
       add(NeuralClass);
       fit(output.width, output.height);
@@ -132,26 +133,29 @@ function makeStages(device, inputTexture, output, mode, denoise, NeuralClass) {
       bilateral.updateParam('strength', 0.14);
       bilateral.updateParam('strength2', 0.45);
     }
+    add(RemasterPostpass);
     return { stages, texture };
   }
 
   if (mode === 'old-compressed') {
-    add(OldCompressedRavu, { outputSize: output });
+    add(BlockbusterRemaster, { outputSize: output });
     if (denoise) {
       const bilateral = add(BilateralMean);
-      bilateral.updateParam('strength', 0.18);
-      bilateral.updateParam('strength2', 0.5);
+      bilateral.updateParam('strength', 0.16);
+      bilateral.updateParam('strength2', 0.45);
     }
     return { stages, texture };
   }
 
   if (mode === 'hd-detail') {
+    add(RemasterPrepass);
     add(LiveActionPerceptual, { outputSize: output, ultra: false });
     if (denoise) {
       const bilateral = add(BilateralMean);
       bilateral.updateParam('strength', 0.12);
       bilateral.updateParam('strength2', 0.4);
     }
+    add(RemasterPostpass);
     return { stages, texture };
   }
 
@@ -386,6 +390,9 @@ export async function createGpuRenderer(canvas, video, { mode, maxHeight, denois
       }
 
       async function draw(options, { verify, starting }) {
+        for (const stage of stages) {
+          stage.updateParams?.(options);
+        }
         let encoder;
         if (verify) {
           const hasPicture = await verifyFrame();

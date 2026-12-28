@@ -736,7 +736,7 @@ h1 svg { color: var(--gold-bright); }
 fieldset { margin: 0; padding: 0; border: 0; }
 .field { display: block; margin: 13px 0 6px; color: var(--muted); font-size: 12px; font-weight: 600; }
 .strength-label { display: flex; justify-content: space-between; }
-#strength, #grain { display: block; width: 100%; margin: 0; }
+#strength, #grain, #depixelate, #sharpen, #color-pop { display: block; width: 100%; margin: 0; }
 select {
   width: 100%;
   background: #120709;

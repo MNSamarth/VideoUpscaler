@@ -118,7 +118,7 @@ async function listVideosInDir(dirPath) {
   const entries = await fs.readdir(resolved, { withFileTypes: true });
   const items = [];
   for (const entry of entries) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || entry.name.startsWith('.')) continue;
     const ext = path.extname(entry.name).toLowerCase();
     if (!VIDEO_EXTS.has(ext)) continue;
     const full = path.join(resolved, entry.name);
